@@ -27,7 +27,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
         })
 class IgnoreUserE2ETest {
 
-    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:17-alpine").withReuse(true);
+    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:17-alpine")
+            .withLabel("reuse.scope", "boot")
+            .withReuse(true);
 
     static {
         PG.start();

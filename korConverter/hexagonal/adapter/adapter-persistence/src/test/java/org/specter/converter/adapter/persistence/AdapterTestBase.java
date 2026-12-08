@@ -12,7 +12,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 public abstract class AdapterTestBase {
 
-    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:17-alpine").withReuse(true);
+    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:17-alpine")
+            .withLabel("reuse.scope", "adapter-persistence")
+            .withReuse(true);
 
     static {
         PG.start();

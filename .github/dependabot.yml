@@ -58,7 +58,7 @@ updates:
       time: "09:00"
       timezone: Asia/Seoul
     open-pull-requests-limit: 3
-    target-branch: develop
+    target-branch: main
     assignees:
       - Kairyx-dev
     reviewers:
