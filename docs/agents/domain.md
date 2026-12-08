@@ -6,7 +6,7 @@ This repo diverges from the skill defaults in one place: **ADRs live in `docs/de
 
 ## Before exploring, read these
 
-- **`CONTEXT.md`** at the repo root (does not exist yet — see below).
+- **`GLOSSARY.md`** at the repo root (does not exist yet — see below).
 - **`docs/decisions/`** — read ADRs that touch the area you're about to work in. Start from `docs/decisions/index.md`, which lists every ADR with its status and date.
 - **`.claude/rules/*.md`** — this repo's coding rules (domain, application, adapter, naming, cqrs, validation, scaffold). These are architectural constraints, not style preferences; treat a rule violation the same way you'd treat a contradicted ADR.
 
@@ -14,11 +14,11 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 
 ## File structure
 
-Single-context repo. One `CONTEXT.md` at the root, one ADR directory:
+Single-context repo. One `GLOSSARY.md` at the root, one ADR directory:
 
 ```
 /
-├── CONTEXT.md                            ← not created yet; /domain-modeling adds it when needed
+├── GLOSSARY.md                           ← not created yet; /domain-modeling adds it when needed
 ├── docs/decisions/
 │   ├── index.md                          ← the ADR index
 │   ├── 0001-bigserial-id-strategy.md
@@ -27,7 +27,7 @@ Single-context repo. One `CONTEXT.md` at the root, one ADR directory:
 └── korConverter/                         ← 6 Gradle modules (hexagonal)
 ```
 
-The 6 Gradle modules (`domain`, `application`, `adapter-bot`, `adapter-persistence`, `configuration`, `boot`) are architectural layers of a **single** bounded context — a Discord 영타→한글 converter bot — not separate contexts. Don't split them into per-context `CONTEXT.md` files.
+The 6 Gradle modules (`domain`, `application`, `adapter-bot`, `adapter-persistence`, `configuration`, `boot`) are architectural layers of a **single** bounded context — a Discord 영타→한글 converter bot — not separate contexts. Don't split them into per-context `GLOSSARY.md` files.
 
 ## Writing a new ADR
 
@@ -38,11 +38,11 @@ The 6 Gradle modules (`domain`, `application`, `adapter-bot`, `adapter-persisten
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
+When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
 
 If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
 
-Until `CONTEXT.md` exists, `.claude/rules/naming.md` is the closest thing this repo has to a vocabulary contract — its layer/object naming table is binding.
+Until `GLOSSARY.md` exists, `.claude/rules/naming.md` is the closest thing this repo has to a vocabulary contract — its layer/object naming table is binding.
 
 ## Flag ADR conflicts
 

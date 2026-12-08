@@ -18,3 +18,17 @@ Otherwise, the essential constraints are:
 - Input Port interface required for every UseCase — no CRUD bypass
 - Output Port 3-way split: Load/Save/Query
 - No `@Transactional` in Application — TX via Configuration proxy only
+
+## Agent skills
+
+### Issue tracker
+
+GitHub issues in `Kairyx-dev/KorConverterBot-SpringBoot` via `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` at repo root, ADRs in `docs/decisions/`). See `docs/agents/domain.md`.

@@ -12,15 +12,4 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
-Edit the right-hand column to match whatever vocabulary you actually use.
-
-## Repo state
-
-As of setup, only `wontfix` exists in this repo's GitHub label set (it ships with the GitHub default labels). The other four are created on first use:
-
-```bash
-gh label create needs-triage    --description "Maintainer needs to evaluate this issue" --color d4c5f9
-gh label create needs-info      --description "Waiting on reporter for more information" --color fbca04
-gh label create ready-for-agent --description "Fully specified, ready for an AFK agent"  --color 0e8a16
-gh label create ready-for-human --description "Requires human implementation"            --color 1d76db
-```
+Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
