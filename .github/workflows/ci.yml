@@ -1,0 +1,48 @@
+name: "CI"
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "specs/**"
+      - ".claude/**"
+      - ".claudeignore"
+      - ".specify/**"
+      - ".codegraph/**"
+      - ".git-blame-ignore-revs"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "specs/**"
+      - ".claude/**"
+      - ".claudeignore"
+      - ".specify/**"
+      - ".codegraph/**"
+      - ".git-blame-ignore-revs"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: "Verify"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'corretto'
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew check :domain:pitest
