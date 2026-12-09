@@ -1,8 +1,11 @@
 package org.specter.converter.domain.model;
 
-/// 한글 음절 조합 과정에서 현재 누적 중인 초성·중성·종성 인덱스를 담는 불변 값 객체.
+/// 한글 음절 조합 과정에서 현재 누적 중인 초성·중성·종성 인덱스를 전달하는 불변 내부 인덱스 캐리어 `record`.
 ///
-/// 각 성분은 [KeyboardIndex]의 초성·중성·종성 배열 인덱스를 나타내며, 미지정 상태는 [#NONE_INDEX] (`-1`)로 표현한다.
+/// 자체 검증 도메인 값 객체(VO)가 아니므로 콤팩트 생성자에서 인덱스 범위 검증을 수행하지 않으며,
+/// 유효한 인덱스 전달은 [KeyboardIndex]와 [org.specter.converter.domain.service.ConversionDomainService]의
+/// 조합 불변식에 의존한다. 각 성분은 [KeyboardIndex]의 초성·중성·종성 배열 인덱스를 나타내며,
+/// 미지정 상태는 [#NONE_INDEX] (`-1`)로 표현한다.
 /// 모든 상태 전이(`with*`, `clear*`)는 기존 인스턴스를 변경하지 않고 새 `KrDataIndex`를 반환한다.
 ///
 /// @param chosung  초성 인덱스(미지정 시 [#NONE_INDEX])
