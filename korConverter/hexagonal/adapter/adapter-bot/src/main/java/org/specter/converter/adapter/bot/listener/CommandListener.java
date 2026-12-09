@@ -15,6 +15,15 @@ import org.specter.converter.application.port.input.AddIgnoreUserUseCase;
 import org.specter.converter.application.port.input.RemoveIgnoreUserUseCase;
 import org.springframework.boot.info.BuildProperties;
 
+/// Discord 슬래시 명령(`/ignore`, `/unignore`, `/version`, `/eco`)을 처리하는 인바운드 어댑터 리스너.
+///
+/// ## 인바운드 어댑터 계약
+/// - **Input Port 전용 의존**: 비즈니스 상태 변경은 반드시 [AddIgnoreUserUseCase]와 [RemoveIgnoreUserUseCase]를
+///   경유해 실행하며, `:domain` 타입이나 영속 어댑터(`adapter-persistence`)를 직접 참조하지 않는다.
+/// - **Discord API 격리**: [SlashCommandInteractionEvent] 파싱, 닉네임 추출, 공개/임시(ephemeral) 응답 전송 등
+///   JDA 플랫폼 세부를 어댑터 내부에 가두고, Application 계층에는 원시 타입 Command DTO([AddIgnoreUserCommand],
+///   [RemoveIgnoreUserCommand])만 전달한다.
+/// - **트랜잭션 비개입**: 리스너는 트랜잭션을 직접 시작하지 않으며 각 UseCase 프록시의 트랜잭션 경계를 따른다.
 @NullMarked
 public class CommandListener extends ListenerAdapter {
 
@@ -24,6 +33,11 @@ public class CommandListener extends ListenerAdapter {
     private final RemoveIgnoreUserUseCase removeIgnoreUserUseCase;
     private final BuildProperties buildProperties;
 
+    /// 슬래시 명령 처리에 필요한 Input Port와 빌드 메타데이터를 주입받는다.
+    ///
+    /// @param addIgnoreUserUseCase    변환 제외 사용자 등록 UseCase
+    /// @param removeIgnoreUserUseCase 변환 제외 사용자 해제 UseCase
+    /// @param buildProperties         `/version` 명령 응답용 빌드 정보
     public CommandListener(
             AddIgnoreUserUseCase addIgnoreUserUseCase,
             RemoveIgnoreUserUseCase removeIgnoreUserUseCase,
