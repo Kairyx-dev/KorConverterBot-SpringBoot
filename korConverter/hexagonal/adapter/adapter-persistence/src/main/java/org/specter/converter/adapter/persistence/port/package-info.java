@@ -1,8 +1,8 @@
 /// jOOQ 기반 아웃바운드 영속·조회·감사 기록 어댑터 패키지.
 ///
 /// ## 영속 및 CQRS 설계 계약
-/// - **jOOQ 전용 / JPA 금지**: 모든 DB 접근은 jOOQ [org.jooq.DSLContext]와 Flyway 마이그레이션
-///   (`db/migration/*.sql`)으로 관리하며, JPA(`jakarta.persistence.*`) 사용을 금지한다.
+/// - **jOOQ 전용 / JPA 금지 및 DSL 위임 전담**: 모든 DB 접근은 jOOQ [org.jooq.DSLContext]와 Flyway 마이그레이션
+///   (`db/migration/*.sql`)으로 관리하며, JPA(`jakarta.persistence.*`) 사용과 어댑터 내부 비즈니스 로직 배치를 금지한다.
 /// - **어댑터 격리**: `:application` Output Port와 `:domain` 모델에만 의존하며 `adapter-bot`과 상호 참조하지 않는다.
 /// - **Aggregate 복원 매핑**: `Load*Port` 구현체는 조회 레코드에서 반드시 `reconstitute()`로 Aggregate를 복원하며
 ///   `create()`를 호출하지 않는다. 단순 Aggregate는 어댑터 내부에서 직접 매핑하고, 변환 로직이 복잡해지면
