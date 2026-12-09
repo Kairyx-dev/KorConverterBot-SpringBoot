@@ -25,6 +25,15 @@ import org.specter.converter.application.dto.result.ConvertMessageResult;
 import org.specter.converter.application.port.input.CheckIgnoreUserUseCase;
 import org.specter.converter.application.port.input.ConvertMessageUseCase;
 
+/// Discord 채널 수신 메시지를 감지해 영타→한글 변환 UseCase를 호출하고 Embed로 재게시하는 인바운드 어댑터.
+///
+/// ## 헥사고날 경계 계약
+/// - **Input Port 전용 의존**: `:domain` 모델·서비스·예외와 `:adapter-persistence`에 일절 의존하지 않으며,
+///   오직 `:application`의 [CheckIgnoreUserUseCase]·[ConvertMessageUseCase]와 원시 타입 DTO만 호출한다.
+/// - **Discord API 격리**: DM·봇 메시지 필터링, 원본 메시지 삭제, 직전 Embed 편집([UnEditableMessageException] 시
+///   신규 Embed 전송) 등 JDA 플랫폼 종속 처리는 이 리스너 내부에만 격리한다.
+/// - **트랜잭션 비개시**: 리스너 내부에서 트랜잭션을 시작하지 않으며, 각 UseCase 호출이
+///   `configuration` 모듈에서 조립된 독립 관측·트랜잭션 경계로 실행된다.
 @NullMarked
 public class MessageListener extends ListenerAdapter {
 
@@ -33,6 +42,10 @@ public class MessageListener extends ListenerAdapter {
     private final ConvertMessageUseCase convertMessageUseCase;
     private final CheckIgnoreUserUseCase checkIgnoreUserUseCase;
 
+    /// 메시지 변환 및 제외 사용자 조회 Input Port를 주입받아 리스너를 생성한다.
+    ///
+    /// @param convertMessageUseCase  영타→한글 변환 및 감사 로그 기록 UseCase
+    /// @param checkIgnoreUserUseCase 채널별 변환 제외 사용자 조회 UseCase
     public MessageListener(ConvertMessageUseCase convertMessageUseCase, CheckIgnoreUserUseCase checkIgnoreUserUseCase) {
         this.convertMessageUseCase = Objects.requireNonNull(convertMessageUseCase, "convertMessageUseCase");
         this.checkIgnoreUserUseCase = Objects.requireNonNull(checkIgnoreUserUseCase, "checkIgnoreUserUseCase");
