@@ -1,4 +1,4 @@
-# Grafana LGTM — 개발 환경 전용 관측성 스택 (purist-ddd-playbook Part 10 §3-4)
+# Grafana LGTM — 개발 환경 전용 관측성 스택
 # 사용: docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up
 #
 # Grafana UI:   http://localhost:3000 (admin / admin)
