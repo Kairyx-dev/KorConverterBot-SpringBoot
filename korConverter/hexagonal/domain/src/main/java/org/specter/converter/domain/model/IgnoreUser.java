@@ -18,7 +18,9 @@ import org.specter.converter.domain.event.IgnoreUserRemovedEvent;
 ///
 /// ## 불변식 (Invariants)
 /// - `id`, `userId`, `channelId`, `name`, `createdAt`, `updatedAt`은 모두 `null`이 될 수 없으며
-///   `private` 생성자에서 `Objects.requireNonNull`로 즉시 검증한다.
+///   `private` 생성자에서 `Objects.requireNonNull`로 즉시 검증한다
+///   (`IgnoreUser` 자체는 참조 `null` 여부만 검사하며, 공백 `name` 차단은 인바운드 `AddIgnoreUserCommand`에서,
+///   영속 ID 및 `version` 무결성은 DB·영속 계층 제약에서 보장한다).
 /// - 도메인 내부에서 [java.time.Clock]이나 `Instant.now()`를 호출하지 않고,
 ///   모든 기준 시각([Instant])은 Application 계층에서 주입받는다.
 /// - 낙관적 락 버전(`version`)은 신규 생성 시 `0L`로 시작하고, 영속 계층의 `WHERE version = ?` 갱신·삭제에 사용된다.
@@ -60,7 +62,8 @@ public final class IgnoreUser {
     /// 신규 변환 제외 사용자 Aggregate를 생성하고 [IgnoreUserAddedEvent]를 내부 이벤트 버퍼에 등록한다.
     ///
     /// 영속화 이전 단계이므로 식별자는 `ADR-0001`의 미저장 센티널 [IgnoreUserId#UNSAVED] (`0L`),
-    /// 버전은 `0L`으로 초기화된다.
+    /// 버전은 `0L`으로 초기화된다. 참조 매개변수에 `Objects.requireNonNull`을 적용하며
+    /// `name`의 공백 여부는 인바운드 `AddIgnoreUserCommand` 경계에서 검증한다.
     ///
     /// @param userId    제외할 Discord 사용자 식별자
     /// @param channelId 제외가 적용되는 Discord 채널 식별자
@@ -81,6 +84,8 @@ public final class IgnoreUser {
     /// 영속 저장소에서 조회한 상태로부터 [IgnoreUser] Aggregate를 복원한다.
     ///
     /// 이미 저장된 상태를 재구성하는 경로이므로 도메인 이벤트를 등록하지 않는다.
+    /// 참조 매개변수에 `Objects.requireNonNull`을 적용하며, 영속 `id`(비-`UNSAVED`)와 `version`의
+    /// 범위 무결성은 저장소 레코드 및 DB 제약에 의존한다.
     ///
     /// @param id        DB `BIGSERIAL`로 발급된 영속 식별자
     /// @param userId    Discord 사용자 식별자

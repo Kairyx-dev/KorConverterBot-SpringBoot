@@ -11,16 +11,16 @@ Discord 영타→한글 변환 봇(단일 Bounded Context). 이 파일은 루트
 
 ## 코드 규약
 
-계층 의존 방향·정적 분석·스타일·포맷은 ArchUnit, Error Prone·NullAway(NullAway 대상 패키지는 `ADR-0004`·이슈 `#67` 해소 전까지 비활성), Checkstyle, Spotless(`palantir-java-format`, `ADR-0003`)가 강제하며, 위반 근거와 상세 계약은 해당 아키텍처 테스트·패키지 선언(`package-info.java`)·핵심 타입의 `///` 마크다운 Javadoc에 있다. 아래는 빌드 도구가 기계적으로 잡지 못하는 의미론적 규약이다.
+계층 의존 방향·정적 분석·포맷은 ArchUnit, Error Prone, Spotless(`palantir-java-format`, `ADR-0003`)가 빌드 게이트로 강제하며(NullAway 대상 패키지는 `ADR-0004`·이슈 `#67` 해소 전까지 비활성, Checkstyle은 `severity="warning"` 경고 전용으로 빌드 차단 없음), 위반 근거와 상세 계약은 해당 아키텍처 테스트·패키지 선언(`package-info.java`)·핵심 타입의 `///` 마크다운 Javadoc에 있다. 아래는 빌드 도구가 기계적으로 잡지 못하는 의미론적 규약이다.
 
-- **도메인 모델**: Aggregate Root는 `private` 생성자와 정적 팩토리 `create()`(신규 생성·이벤트 등록)·`reconstitute()`(영속 복원·이벤트 미등록)를 분리하고 **1 TX = 1 Aggregate** 일관성 경계를 지킨다. Aggregate 간 참조는 객체가 아닌 식별자 VO로만 연결하며, VO는 `record` 콤팩트 생성자에서 자체 검증하고, `:domain`·`:application`에는 Lombok을 쓰지 않는다(Domain Service는 포트/리포지토리를 주입받지 않고 필요한 모든 데이터를 매개변수로 받는다).
+- **도메인 모델**: Aggregate Root는 `private` 생성자와 정적 팩토리 `create()`(신규 생성·이벤트 등록)·`reconstitute()`(영속 복원·이벤트 미등록)를 분리하고 **1 TX = 1 Aggregate** 일관성 경계를 지킨다. Aggregate 간 참조는 객체가 아닌 식별자 VO로만 연결하며, 식별자·도메인 VO는 `record` 콤팩트 생성자에서 자체 검증하고(내부 알고리즘 인덱스 캐리어 `KrDataIndex` 제외), `:domain`·`:application`에는 Lombok을 쓰지 않는다(Domain Service는 포트/리포지토리를 주입받지 않고 필요한 모든 데이터를 매개변수로 받는다).
 - **식별자·시간**: 영속 Aggregate ID는 `ADR-0001`에 따라 DB `BIGSERIAL`(`long`)과 미저장 센티널 `UNSAVED = 0L`을 사용하고, Discord 식별자는 Snowflake `long` VO(`UserId`·`ChannelId`)로 감싼다. 도메인 계층에서 `Clock`이나 `Instant.now()`를 직접 호출하지 않고, 시각 `Instant`는 Application 계층에서 주입해 전달한다.
-- **예외**: 도메인 규칙 위반은 Aggregate별 `sealed class` 도메인 예외(`RuntimeException` 하위 `final` 서브타입)로 모델링한다. null·빈 값·범위 오류 등 입력 가드는 생성자·팩토리·DTO 콤팩트 생성자에서 즉시 실패(`Objects.requireNonNull`·`IllegalArgumentException`)한다.
+- **예외**: 도메인 규칙 위반은 Aggregate별 `sealed class` 도메인 예외(`RuntimeException` 하위 `final` 서브타입)로 모델링한다. 입력 가드는 도메인 식별자 VO(`IllegalArgumentException`)에서 범위 오류를, 인바운드 경계 DTO 콤팩트 생성자(`IllegalArgumentException`)에서 `null`·공백 오류를, `IgnoreUser` 생성자·팩토리·메서드(`Objects.requireNonNull`)에서 참조 `null`을 즉시 차단한다.
 - **Application**: 모든 Command·Query는 Input Port(`*UseCase`) 인터페이스를 거쳐야 하며(CRUD·QueryPort 직접 우회 금지), UseCase 간 직접 호출을 금지한다. Application Service는 비즈니스 분기 없이 **입력 변환 → 로드 → 도메인 위임 → 저장** 4역할만 오케스트레이션하고, Command·Query·Result DTO는 도메인 VO 없이 원시·JDK 타입만 담는 불변 `record`로 정의하되(인바운드 경계 `Command`·`Query` DTO는 필요한 입력 가드를 콤팩트 생성자에서 자체 검증), Output Port는 `Load`·`Save`·`Query` 3분할과 단방향 감사 기록 포트(`Record*Port`)로 역할 분리한다.
 - **이벤트·영속**: 도메인 이벤트는 Aggregate별 `sealed interface`로 정의하고 `ADR-0001`에 부합하는 필수 5필드(`eventId`, `eventType`, `long aggregateId`, `occurredAt`, `aggregateVersion`)를 갖춘다(`UUID` 집계 ID 사용 금지). 영속 어댑터는 jOOQ만 사용하며 JPA(`jakarta.persistence.*`)를 금지하고, 조회 복원 시 반드시 `reconstitute()`를 호출한다(단순 매핑은 어댑터 내부 변환을 허용하고 복잡해지면 전용 매퍼로 분리). 변경·삭제는 `WHERE version = ?` 낙관적 락(`affected == 0` 시 `OptimisticLockException`)을 적용하고, `SavePort` 어댑터가 `pullDomainEvents()`를 수거해 별도 Outbox 없이 **동일 물리 트랜잭션 내**에서 스프링 이벤트로 동기 발행한다.
 - **조립·관측·빌드**: 모듈별 빈 등록은 `@ComponentScan` 대신 `@AutoConfiguration`(`AutoConfiguration.imports`)을 사용하며, `configuration` 모듈이 UseCase를 바깥쪽 `Observation` → 안쪽 `TransactionTemplate` 동적 프록시 순서로 감싼다(조회 UseCase는 `readOnly = true` 분리, Application·Listener·Adapter 내부 트랜잭션 시작 금지). JSpecify(`@NullMarked`·`@Nullable`)는 Adapter·Configuration에서만 사용한다. 공통 빌드 설정은 `ADR-0004`에 따라 각 모듈이 `*-conventions` 플러그인을 명시 선언하고 `:boot`는 `java` → `spring` → `boot` 순서를 고정한다(`build-logic` 단독 구동 및 Isolated Projects 금지).
 - **명명**: 책임을 모호하게 만드는 금지 접미사 `*Handler`, `*Processor`, `*Manager`, `*Helper`, `*Util`, `*VO`, `*Entity`를 사용하지 않는다. 계층별 표준 명명은 각 패키지의 `package-info.java`를 따른다.
-- **주석**: 설계 계약·의존 근거는 JEP 467 `///` 마크다운 Javadoc으로 코드에 직접 기록하며, Aggregate Root에는 일관성 경계(Consistency Boundary)와 불변식(Invariants)을, 테스트에는 한글로 검증 목적을 명시한다. Spotless(`formatJavadoc = false`)와 Checkstyle(후행 공백 금지, 파일 500줄 제한) 조합 때문에 `///` 빈 줄 끝에는 공백을 두지 않는다(`///`만 기재).
+- **주석**: 설계 계약·의존 근거는 JEP 467 `///` 마크다운 Javadoc으로 코드에 직접 기록하며, Aggregate Root에는 일관성 경계(Consistency Boundary)와 불변식(Invariants)을, 테스트에는 한글로 검증 목적을 명시한다. `///` 빈 줄 끝에 공백을 두면 `spotlessCheck`가 빌드를 실패시키고 Checkstyle(`RegexpSingleline` 후행 공백·`FileLength` 500줄 제한)도 경고를 출력하므로 빈 줄에는 공백 없이 `///`만 기재한다.
 
 ## 테스트·변경 검증
 
@@ -32,9 +32,10 @@ Discord 영타→한글 변환 봇(단일 Bounded Context). 이 파일은 루트
 ./gradlew spotlessApply                  # palantir-java-format 자동 적용 (ADR-0003)
 ./gradlew spotlessCheck checkstyleMain   # 포맷·스타일 빠른 검사
 ./gradlew jooqCodegen                    # 최초 클론 후 IDE 심볼 동기화 (ADR-0002)
-./gradlew bootRun                        # 로컬 실행 (아래 환경 변수 필요)
+./gradlew :boot:bootRun --args="--spring.config.location=file:../../runtime/cfg/application.yml"  # 로컬 실행 (아래 환경 변수 필요)
 ```
 
+- **로컬 실행 참고**: `spring-conventions`가 라이브러리 모듈에도 `bootRun` 태스크를 등록하고 `runtime/cfg/application.yml`은 `:boot` 클래스패스 외부에 있으므로(작업 디렉터리 `korConverter/boot` 기준 `../../runtime/cfg/application.yml`), 위처럼 `:boot:bootRun`과 외부 설정 파일 경로를 함께 지정해야 아래 6개 환경 변수가 바인딩된다.
 - **로컬 실행 환경 변수**: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER_NAME`, `DB_PASSWORD`, `DISCORD_BOT_TOKEN`.
 
 ## 작업 흐름
