@@ -4,6 +4,9 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 
+# Gradle Wrapper Windows 스크립트는 Dependabot/wrapper가 CRLF 원문 그대로 갱신하므로 EOL 변환 비활성화
+gradlew.bat -text !eol
+
 # 셸 스크립트는 항상 LF 유지
 *.sh text eol=lf
 gradlew text eol=lf
