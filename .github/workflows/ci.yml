@@ -7,10 +7,6 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
-      - "specs/**"
-      - ".claude/**"
-      - ".claudeignore"
-      - ".specify/**"
       - ".codegraph/**"
       - ".git-blame-ignore-revs"
   pull_request:
@@ -19,10 +15,6 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
-      - "specs/**"
-      - ".claude/**"
-      - ".claudeignore"
-      - ".specify/**"
       - ".codegraph/**"
       - ".git-blame-ignore-revs"
 

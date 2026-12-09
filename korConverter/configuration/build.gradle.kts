@@ -14,7 +14,6 @@ dependencies {
 
     // OTel Logback appender is referenced by runtime/cfg/logback-spring.xml and
     // installed into Spring's OpenTelemetry instance by OpenTelemetryAppenderInstaller
-    // in this module. Cross-cutting observability wiring belongs in configuration
-    // per Part 10 §10.1.
+    // in this module. Cross-cutting observability wiring belongs in configuration.
     implementation(libs.opentelemetry.logback.appender)
 }

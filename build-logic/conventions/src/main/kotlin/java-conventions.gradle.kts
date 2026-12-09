@@ -11,7 +11,7 @@ plugins {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
-// repositories 는 루트 allprojects 로 통합했다 (data-model.md J-12).
+// repositories 는 루트 allprojects 로 통합했다 (ADR-0004).
 
 dependencies {
     // Library
@@ -34,7 +34,7 @@ tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         // 알려진 하자 — 이 프로젝트의 패키지가 아니라 NullAway 자신의 패키지를 가리킨다.
         // 무행위변경 계약에 따라 의도적으로 그대로 이관한다.
-        // specs/001-build-logic-migration/data-model.md J-6 참조
+        // ADR-0004 및 후속 이슈 #67 참조
         option("NullAway:AnnotatedPackages", "com.uber")
     }
 }
@@ -46,7 +46,7 @@ tasks.withType<JacocoReport>().configureEach {
 
 // 알려진 하자 — 이 검증 규칙은 check 에 연결되어 있지 않아 실제로 강제되지 않는다.
 // 무행위변경 계약에 따라 의도적으로 그대로 이관한다.
-// specs/001-build-logic-migration/data-model.md J-8 참조
+// ADR-0004 및 후속 이슈 #66 참조
 tasks.withType<JacocoCoverageVerification>().configureEach {
     violationRules {
         rule {
