@@ -30,8 +30,11 @@ import org.springframework.util.ReflectionUtils;
 /// - **래핑 순서(바깥쪽 → 안쪽)**: `Observation` 프록시 → `TransactionTemplate` 프록시 → 순수 Application Service.
 ///   관측 프록시가 트랜잭션 프록시 바깥을 감싸므로 트랜잭션 획득·커밋·롤백 시간까지 UseCase 메트릭과 트레이스에 포함된다.
 /// - **트랜잭션 분리 및 일관성 경계**:
-///   - 쓰기 UseCase([AddIgnoreUserUseCase], [RemoveIgnoreUserUseCase], [ConvertMessageUseCase]):
+///   - Aggregate 변경 쓰기 UseCase([AddIgnoreUserUseCase], [RemoveIgnoreUserUseCase]):
 ///     기본 쓰기 [TransactionTemplate]으로 감싸 **1 TX = 1 Aggregate** 일관성 경계를 보장한다.
+///   - 감사 로그 기록 쓰기 UseCase([ConvertMessageUseCase]):
+///     Aggregate 생명주기 밖의 추가 전용(append-only) 감사 로그([org.specter.converter.application.port.output.RecordMessageLogPort])
+///     영속화를 위해 기본 쓰기 [TransactionTemplate]으로 감싼다.
 ///   - 조회 UseCase([CheckIgnoreUserUseCase]): `readOnly = true` [TransactionTemplate]으로 분리한다.
 /// - **시계 주입**: 도메인·애플리케이션의 결정적 시각 처리를 위해 `Clock.systemUTC()` 빈을 제공한다.
 @AutoConfiguration
