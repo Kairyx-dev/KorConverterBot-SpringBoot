@@ -297,12 +297,7 @@ class MessageListenerTest {
         sut.onMessageReceived(event);
 
         // then
-        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
-        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
-        verify(channel).sendMessage(createCaptor.capture());
-        verify(mappedSendAction).queue();
-
-        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", DEFAULT_AVATAR_URL, "dkssud", "안녕");
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, DEFAULT_AVATAR_URL);
     }
 
     @Test
