@@ -42,16 +42,7 @@ tasks.withType<JavaCompile>().configureEach {
 // JaCoCo — 리포트 생성만 공통 제공하며 커버리지 검증 게이트는 coverage-conventions 로 opt-in 분리한다.
 tasks.withType<JacocoReport>().configureEach {
     dependsOn(tasks.named("test"))
-    classDirectories.setFrom(
-        files(
-            classDirectories.files.map {
-                fileTree(it) {
-                    // jOOQ 생성 클래스 제외 (Checkstyle·Spotless·ADR-0002 와 기준 통일)
-                    exclude("**/generated/**")
-                }
-            },
-        ),
-    )
+    excludeGeneratedClasses()
 }
 
 // Checkstyle

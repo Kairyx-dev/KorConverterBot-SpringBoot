@@ -129,17 +129,9 @@ class CommandListenerTest {
     @DisplayName("/ignore 명령 성공 시 서버 멤버 닉네임으로 UseCase 를 호출하고 무시 등록 응답을 보낸다")
     void addsIgnoreUserWithMemberNicknameAndReplies() {
         // given
-        User user = mock(User.class);
-        Member member = mock(Member.class);
-        given(event.getName()).willReturn("ignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
-        given(event.getMember()).willReturn(member);
-        given(member.getEffectiveName()).willReturn("서버닉네임");
+        stubMemberCommandEvent("ignore", "서버닉네임");
         given(addIgnoreUserUseCase.execute(new AddIgnoreUserCommand(USER_ID, CHANNEL_ID, "서버닉네임")))
                 .willReturn(new IgnoreUserResult(1L, USER_ID, CHANNEL_ID, "서버닉네임"));
-        given(event.reply(anyString())).willReturn(replyAction);
 
         // when
         sut.onSlashCommandInteraction(event);
@@ -156,16 +148,9 @@ class CommandListenerTest {
     @DisplayName("/ignore 명령에서 멤버 정보가 없으면 사용자 이름으로 폴백해 UseCase 를 호출한다")
     void fallsBackToUserEffectiveNameWhenMemberIsAbsentOnIgnore() {
         // given
-        User user = mock(User.class);
-        given(event.getName()).willReturn("ignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(user.getEffectiveName()).willReturn("유저이름");
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
-        given(event.getMember()).willReturn(null);
+        stubUserFallbackCommandEvent("ignore", "유저이름");
         given(addIgnoreUserUseCase.execute(new AddIgnoreUserCommand(USER_ID, CHANNEL_ID, "유저이름")))
                 .willReturn(new IgnoreUserResult(1L, USER_ID, CHANNEL_ID, "유저이름"));
-        given(event.reply(anyString())).willReturn(replyAction);
 
         // when
         sut.onSlashCommandInteraction(event);
@@ -180,17 +165,9 @@ class CommandListenerTest {
     @DisplayName("/ignore 명령에서 UseCase 가 예외를 던지면 이미 등록 안내를 임시(ephemeral) 응답으로 보낸다")
     void repliesEphemeralErrorWhenAddIgnoreUserThrows() {
         // given
-        User user = mock(User.class);
-        Member member = mock(Member.class);
-        given(event.getName()).willReturn("ignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
-        given(event.getMember()).willReturn(member);
-        given(member.getEffectiveName()).willReturn("서버닉네임");
+        stubMemberCommandEvent("ignore", "서버닉네임");
         given(addIgnoreUserUseCase.execute(new AddIgnoreUserCommand(USER_ID, CHANNEL_ID, "서버닉네임")))
                 .willThrow(new IllegalStateException("already ignored"));
-        given(event.reply(anyString())).willReturn(replyAction);
         given(replyAction.setEphemeral(true)).willReturn(replyAction);
 
         // when
@@ -207,15 +184,7 @@ class CommandListenerTest {
     @DisplayName("/unignore 명령 성공 시 UseCase 를 호출하고 서버 멤버 닉네임으로 취소 응답을 보낸다")
     void removesIgnoreUserWithMemberNicknameAndReplies() {
         // given
-        User user = mock(User.class);
-        Member member = mock(Member.class);
-        given(event.getName()).willReturn("unignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
-        given(event.getMember()).willReturn(member);
-        given(member.getEffectiveName()).willReturn("서버닉네임");
-        given(event.reply(anyString())).willReturn(replyAction);
+        stubMemberCommandEvent("unignore", "서버닉네임");
 
         // when
         sut.onSlashCommandInteraction(event);
@@ -232,14 +201,7 @@ class CommandListenerTest {
     @DisplayName("/unignore 명령에서 멤버 정보가 없으면 사용자 이름으로 폴백해 취소 응답을 보낸다")
     void fallsBackToUserEffectiveNameWhenMemberIsAbsentOnUnignore() {
         // given
-        User user = mock(User.class);
-        given(event.getName()).willReturn("unignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(user.getEffectiveName()).willReturn("유저이름");
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
-        given(event.getMember()).willReturn(null);
-        given(event.reply(anyString())).willReturn(replyAction);
+        stubUserFallbackCommandEvent("unignore", "유저이름");
 
         // when
         sut.onSlashCommandInteraction(event);
@@ -254,15 +216,10 @@ class CommandListenerTest {
     @DisplayName("/unignore 명령에서 UseCase 가 예외를 던지면 미등록 안내를 임시(ephemeral) 응답으로 보낸다")
     void repliesEphemeralErrorWhenRemoveIgnoreUserThrows() {
         // given
-        User user = mock(User.class);
-        given(event.getName()).willReturn("unignore");
-        given(event.getUser()).willReturn(user);
-        given(user.getIdLong()).willReturn(USER_ID);
-        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
+        stubUserCommandEvent("unignore");
         willThrow(new IllegalStateException("not found"))
                 .given(removeIgnoreUserUseCase)
                 .execute(new RemoveIgnoreUserCommand(USER_ID, CHANNEL_ID));
-        given(event.reply(anyString())).willReturn(replyAction);
         given(replyAction.setEphemeral(true)).willReturn(replyAction);
 
         // when
@@ -284,5 +241,28 @@ class CommandListenerTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new CommandListener(addIgnoreUserUseCase, removeIgnoreUserUseCase, null))
                 .isInstanceOf(NullPointerException.class);
+    }
+
+    private User stubUserCommandEvent(String commandName) {
+        User user = mock(User.class);
+        given(event.getName()).willReturn(commandName);
+        given(event.getUser()).willReturn(user);
+        given(user.getIdLong()).willReturn(USER_ID);
+        given(event.getChannelIdLong()).willReturn(CHANNEL_ID);
+        given(event.reply(anyString())).willReturn(replyAction);
+        return user;
+    }
+
+    private void stubMemberCommandEvent(String commandName, String memberNickname) {
+        stubUserCommandEvent(commandName);
+        Member member = mock(Member.class);
+        given(event.getMember()).willReturn(member);
+        given(member.getEffectiveName()).willReturn(memberNickname);
+    }
+
+    private void stubUserFallbackCommandEvent(String commandName, String userEffectiveName) {
+        User user = stubUserCommandEvent(commandName);
+        given(event.getMember()).willReturn(null);
+        given(user.getEffectiveName()).willReturn(userEffectiveName);
     }
 }
