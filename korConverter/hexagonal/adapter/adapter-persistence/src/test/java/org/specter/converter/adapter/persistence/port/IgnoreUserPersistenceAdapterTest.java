@@ -84,14 +84,7 @@ class IgnoreUserPersistenceAdapterTest extends AdapterTestBase {
         var loaded = adapter.loadByUserIdAndChannelId(new UserId(123L), new ChannelId(456L))
                 .orElseThrow();
 
-        var updated = IgnoreUser.reconstitute(
-                loaded.id(),
-                loaded.userId(),
-                loaded.channelId(),
-                "after",
-                loaded.createdAt(),
-                UPDATED_AT,
-                loaded.version());
+        var updated = reconstituteUpdate(loaded, "after", UPDATED_AT);
 
         adapter.save(updated);
 
@@ -114,24 +107,10 @@ class IgnoreUserPersistenceAdapterTest extends AdapterTestBase {
         var loaded = adapter.loadByUserIdAndChannelId(new UserId(123L), new ChannelId(456L))
                 .orElseThrow();
 
-        var firstUpdate = IgnoreUser.reconstitute(
-                loaded.id(),
-                loaded.userId(),
-                loaded.channelId(),
-                "first-update",
-                loaded.createdAt(),
-                UPDATED_AT,
-                loaded.version());
+        var firstUpdate = reconstituteUpdate(loaded, "first-update", UPDATED_AT);
         adapter.save(firstUpdate);
 
-        var staleUpdate = IgnoreUser.reconstitute(
-                loaded.id(),
-                loaded.userId(),
-                loaded.channelId(),
-                "stale-update",
-                loaded.createdAt(),
-                LATER_AT,
-                loaded.version());
+        var staleUpdate = reconstituteUpdate(loaded, "stale-update", LATER_AT);
 
         assertThatThrownBy(() -> adapter.save(staleUpdate))
                 .isInstanceOf(OptimisticLockException.class)
@@ -194,14 +173,7 @@ class IgnoreUserPersistenceAdapterTest extends AdapterTestBase {
         var stale = adapter.loadByUserIdAndChannelId(new UserId(123L), new ChannelId(456L))
                 .orElseThrow();
 
-        var updated = IgnoreUser.reconstitute(
-                stale.id(),
-                stale.userId(),
-                stale.channelId(),
-                "updated",
-                stale.createdAt(),
-                UPDATED_AT,
-                stale.version());
+        var updated = reconstituteUpdate(stale, "updated", UPDATED_AT);
         adapter.save(updated);
 
         stale.markForRemoval(LATER_AT);
@@ -216,5 +188,10 @@ class IgnoreUserPersistenceAdapterTest extends AdapterTestBase {
         assertThat(current.version()).isEqualTo(1L);
         assertThat(applicationEvents.stream(IgnoreUserRemovedEvent.class).toList())
                 .isEmpty();
+    }
+
+    private static IgnoreUser reconstituteUpdate(IgnoreUser base, String name, Instant updatedAt) {
+        return IgnoreUser.reconstitute(
+                base.id(), base.userId(), base.channelId(), name, base.createdAt(), updatedAt, base.version());
     }
 }

@@ -237,13 +237,7 @@ class MessageListenerTest {
         sut.onMessageReceived(event);
 
         // then
-        verify(deleteAction).complete();
-        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
-        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
-        verify(channel).sendMessage(createCaptor.capture());
-        verify(mappedSendAction).queue();
-
-        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", AVATAR_URL, "dkssud", "안녕");
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
     }
 
     @Test
@@ -260,13 +254,7 @@ class MessageListenerTest {
         sut.onMessageReceived(event);
 
         // then
-        verify(deleteAction).complete();
-        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
-        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
-        verify(channel).sendMessage(createCaptor.capture());
-        verify(mappedSendAction).queue();
-
-        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", AVATAR_URL, "dkssud", "안녕");
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
     }
 
     @Test
@@ -283,13 +271,7 @@ class MessageListenerTest {
         sut.onMessageReceived(event);
 
         // then
-        verify(deleteAction).complete();
-        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
-        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
-        verify(channel).sendMessage(createCaptor.capture());
-        verify(mappedSendAction).queue();
-
-        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", AVATAR_URL, "dkssud", "안녕");
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
     }
 
     @Test
@@ -394,6 +376,17 @@ class MessageListenerTest {
         given(channel.sendMessage(any(MessageCreateData.class))).willReturn(sendAction);
         given(sendAction.onErrorMap(any())).willReturn(mappedSendAction);
         return mappedSendAction;
+    }
+
+    private void assertFallbackNewEmbedSent(
+            Message pastMessage, RestAction<Message> mappedSendAction, String expectedAvatarUrl) {
+        verify(deleteAction).complete();
+        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
+        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
+        verify(channel).sendMessage(createCaptor.capture());
+        verify(mappedSendAction).queue();
+
+        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", expectedAvatarUrl, "dkssud", "안녕");
     }
 
     private void assertNewEmbed(
