@@ -1,6 +1,7 @@
 plugins {
     id("java-conventions")
     id("test-conventions")
+    id("coverage-conventions")
     alias(libs.plugins.pitest)
 }
 

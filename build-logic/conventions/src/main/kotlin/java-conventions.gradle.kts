@@ -39,22 +39,10 @@ tasks.withType<JavaCompile>().configureEach {
     }
 }
 
-// JaCoCo
+// JaCoCo — 리포트 생성만 공통 제공하며 커버리지 검증 게이트는 coverage-conventions 로 opt-in 분리한다.
 tasks.withType<JacocoReport>().configureEach {
     dependsOn(tasks.named("test"))
-}
-
-// 알려진 하자 — 이 검증 규칙은 check 에 연결되어 있지 않아 실제로 강제되지 않는다.
-// 무행위변경 계약에 따라 의도적으로 그대로 이관한다.
-// ADR-0004 및 후속 이슈 #66 참조
-tasks.withType<JacocoCoverageVerification>().configureEach {
-    violationRules {
-        rule {
-            limit {
-                minimum = 0.80.toBigDecimal()
-            }
-        }
-    }
+    excludeGeneratedClasses()
 }
 
 // Checkstyle

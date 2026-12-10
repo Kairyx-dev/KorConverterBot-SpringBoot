@@ -1,5 +1,6 @@
 plugins {
     id("java-conventions")
+    id("coverage-conventions")
 }
 
 dependencies {

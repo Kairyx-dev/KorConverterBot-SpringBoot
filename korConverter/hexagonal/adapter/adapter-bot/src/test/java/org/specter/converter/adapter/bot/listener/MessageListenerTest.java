@@ -1,0 +1,404 @@
+package org.specter.converter.adapter.bot.listener;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.groups.Tuple.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+import java.awt.Color;
+import java.util.List;
+import java.util.function.Function;
+import net.dv8tion.jda.api.EmbedBuilder;
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.MessageEmbed;
+import net.dv8tion.jda.api.entities.MessageHistory;
+import net.dv8tion.jda.api.entities.SelfUser;
+import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.entities.channel.ChannelType;
+import net.dv8tion.jda.api.entities.channel.unions.MessageChannelUnion;
+import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
+import net.dv8tion.jda.api.requests.RestAction;
+import net.dv8tion.jda.api.requests.restaction.AuditableRestAction;
+import net.dv8tion.jda.api.requests.restaction.MessageCreateAction;
+import net.dv8tion.jda.api.requests.restaction.MessageEditAction;
+import net.dv8tion.jda.api.utils.messages.MessageCreateData;
+import net.dv8tion.jda.api.utils.messages.MessageEditData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.specter.converter.application.dto.command.ConvertMessageCommand;
+import org.specter.converter.application.dto.query.CheckIgnoreUserQuery;
+import org.specter.converter.application.dto.result.ConvertMessageResult;
+import org.specter.converter.application.port.input.CheckIgnoreUserUseCase;
+import org.specter.converter.application.port.input.ConvertMessageUseCase;
+
+/// [MessageListener] 메시지 수신 이벤트 진입점의 필터링, 변환, 임베드 수정 및 신규 임베드 폴백을 검증하는 단위 테스트.
+@ExtendWith(MockitoExtension.class)
+class MessageListenerTest {
+
+    private static final long GUILD_ID = 10L;
+    private static final long CHANNEL_ID = 20L;
+    private static final long USER_ID = 30L;
+    private static final String BOT_ID = "999999";
+    private static final String OTHER_USER_ID = "888888";
+    private static final String AVATAR_URL = "https://cdn.example.com/avatar.png";
+    private static final String DEFAULT_AVATAR_URL = "https://cdn.example.com/default-avatar.png";
+    private static final Color EMBED_COLOR = new Color(255, 216, 228);
+
+    @Mock
+    private ConvertMessageUseCase convertMessageUseCase;
+
+    @Mock
+    private CheckIgnoreUserUseCase checkIgnoreUserUseCase;
+
+    @Mock
+    private MessageReceivedEvent event;
+
+    @Mock
+    private Guild guild;
+
+    @Mock
+    private MessageChannelUnion channel;
+
+    @Mock
+    private User author;
+
+    @Mock
+    private Member member;
+
+    @Mock
+    private Message incomingMessage;
+
+    @Mock
+    private AuditableRestAction<Void> deleteAction;
+
+    private MessageListener sut;
+
+    @BeforeEach
+    void setUp() {
+        sut = new MessageListener(convertMessageUseCase, checkIgnoreUserUseCase);
+    }
+
+    @Test
+    @DisplayName("DM(PRIVATE) 채널 메시지는 무시 조회나 변환을 수행하지 않고 스킵한다")
+    void skipsPrivateChannelMessage() {
+        // given
+        stubBaseEvent("테스트길드", "DM", null, "유저이름", "dkssud");
+        given(event.isFromType(ChannelType.PRIVATE)).willReturn(true);
+        given(incomingMessage.getContentDisplay()).willReturn("dkssud");
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verifyNoInteractions(checkIgnoreUserUseCase, convertMessageUseCase);
+        verify(incomingMessage, never()).delete();
+        verify(channel, never()).sendMessage(any(MessageCreateData.class));
+        verify(channel, never()).getHistory();
+    }
+
+    @Test
+    @DisplayName("봇이 작성한 메시지는 무시 조회나 변환을 수행하지 않고 스킵한다")
+    void skipsBotAuthorMessage() {
+        // given
+        stubBaseEvent("테스트길드", "일반", member, "봇유저", "dkssud");
+        given(member.getEffectiveName()).willReturn("봇닉네임");
+        given(event.isFromType(ChannelType.PRIVATE)).willReturn(false);
+        given(author.isBot()).willReturn(true);
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verifyNoInteractions(checkIgnoreUserUseCase, convertMessageUseCase);
+        verify(incomingMessage, never()).delete();
+        verify(channel, never()).sendMessage(any(MessageCreateData.class));
+    }
+
+    @Test
+    @DisplayName("무시 대상 사용자의 메시지는 변환 UseCase 를 호출하지 않고 스킵한다")
+    void skipsIgnoredUserMessage() {
+        // given
+        stubConvertableChecks("dkssud", true);
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verify(checkIgnoreUserUseCase).execute(new CheckIgnoreUserQuery(USER_ID, CHANNEL_ID));
+        verifyNoInteractions(convertMessageUseCase);
+        verify(incomingMessage, never()).delete();
+        verify(channel, never()).sendMessage(any(MessageCreateData.class));
+    }
+
+    @Test
+    @DisplayName("변환이 불필요한 메시지는 삭제하거나 임베드를 전송·수정하지 않는다")
+    void doesNotDeleteOrSendWhenConversionIsNotNeeded() {
+        // given
+        stubConvertableChecks("안녕하세요", false);
+        given(guild.getIdLong()).willReturn(GUILD_ID);
+        given(convertMessageUseCase.execute(new ConvertMessageCommand("안녕하세요", GUILD_ID, CHANNEL_ID, "서버닉네임", "유저이름")))
+                .willReturn(new ConvertMessageResult("안녕하세요", "안녕하세요", false));
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verify(convertMessageUseCase)
+                .execute(new ConvertMessageCommand("안녕하세요", GUILD_ID, CHANNEL_ID, "서버닉네임", "유저이름"));
+        verify(incomingMessage, never()).delete();
+        verify(channel, never()).sendMessage(any(MessageCreateData.class));
+        verify(channel, never()).getHistory();
+    }
+
+    @Test
+    @DisplayName("변환 성공 후 직전 메시지가 동일 작성자의 봇 임베드이면 원본 삭제 후 기존 임베드에 필드를 추가해 수정한다")
+    void deletesOriginalAndEditsExistingBotEmbedForSameAuthor() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
+        MessageEmbed existingEmbed = new EmbedBuilder()
+                .setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL)
+                .addField("gkgk", "하하", false)
+                .setColor(EMBED_COLOR)
+                .build();
+        Message pastMessage = stubPastMessage(BOT_ID, List.of(existingEmbed));
+        MessageEditAction editAction = mock(MessageEditAction.class);
+        @SuppressWarnings("unchecked")
+        RestAction<Message> mappedEditAction = mock(RestAction.class);
+        given(pastMessage.editMessage(any(MessageEditData.class))).willReturn(editAction);
+        given(editAction.onErrorMap(any())).willReturn(mappedEditAction);
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verify(deleteAction).complete();
+        ArgumentCaptor<MessageEditData> editCaptor = ArgumentCaptor.forClass(MessageEditData.class);
+        verify(pastMessage).editMessage(editCaptor.capture());
+        verify(mappedEditAction).queue();
+        verify(channel, never()).sendMessage(any(MessageCreateData.class));
+
+        List<MessageEmbed> editedEmbeds = editCaptor.getValue().getEmbeds();
+        assertThat(editedEmbeds).hasSize(1);
+        MessageEmbed updatedEmbed = editedEmbeds.getFirst();
+        assertThat(updatedEmbed.getAuthor()).isNotNull();
+        assertThat(updatedEmbed.getAuthor().getName()).isEqualTo("서버닉네임 (유저이름)");
+        assertThat(updatedEmbed.getFields())
+                .extracting(MessageEmbed.Field::getName, MessageEmbed.Field::getValue)
+                .containsExactly(tuple("gkgk", "하하"), tuple("dkssud", "안녕"));
+    }
+
+    @Test
+    @DisplayName("임베드 수정 요청에서 오류가 발생하면 onErrorMap 콜백이 예외를 삼키고 null 을 반환한다")
+    void swallowsErrorInEditEmbedErrorMapper() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
+        MessageEmbed existingEmbed =
+                new EmbedBuilder().setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL).build();
+        Message pastMessage = stubPastMessage(BOT_ID, List.of(existingEmbed));
+        MessageEditAction editAction = mock(MessageEditAction.class);
+        @SuppressWarnings("unchecked")
+        RestAction<Message> mappedEditAction = mock(RestAction.class);
+        given(pastMessage.editMessage(any(MessageEditData.class))).willReturn(editAction);
+        given(editAction.onErrorMap(any())).willAnswer(invocation -> {
+            Function<? super Throwable, ? extends Message> mapper = invocation.getArgument(0);
+            assertThat(mapper.apply(new RuntimeException("edit failed"))).isNull();
+            return mappedEditAction;
+        });
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        verify(mappedEditAction).queue();
+    }
+
+    @Test
+    @DisplayName("직전 메시지에 임베드가 없으면(notEmbed) 원본 삭제 후 신규 임베드를 전송한다")
+    void sendsNewEmbedWhenPastMessageHasNoEmbed() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
+        Message pastMessage = stubPastMessage(BOT_ID, List.of());
+        RestAction<Message> mappedSendAction = stubSendMessage();
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+    }
+
+    @Test
+    @DisplayName("직전 메시지가 현재 봇이 작성한 메시지가 아니면(notMyBot) 신규 임베드를 전송한다")
+    void sendsNewEmbedWhenPastMessageIsNotFromSelfBot() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
+        MessageEmbed otherBotEmbed =
+                new EmbedBuilder().setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL).build();
+        Message pastMessage = stubPastMessage(OTHER_USER_ID, List.of(otherBotEmbed));
+        RestAction<Message> mappedSendAction = stubSendMessage();
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+    }
+
+    @Test
+    @DisplayName("직전 봇 임베드의 작성자 이름이 다르면(diffName) 신규 임베드를 전송한다")
+    void sendsNewEmbedWhenPastEmbedHasDifferentAuthorName() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
+        MessageEmbed differentAuthorEmbed =
+                new EmbedBuilder().setAuthor("다른닉네임 (다른유저)", null, AVATAR_URL).build();
+        Message pastMessage = stubPastMessage(BOT_ID, List.of(differentAuthorEmbed));
+        RestAction<Message> mappedSendAction = stubSendMessage();
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+    }
+
+    @Test
+    @DisplayName("직전 봇 임베드에 작성자 정보가 없고 사용자 아바타가 null 이면 기본 아바타로 신규 임베드를 전송한다")
+    void fallsBackToDefaultAvatarAndHandlesSendErrorWhenPastEmbedHasNoAuthor() {
+        // given
+        stubConvertedMessage("dkssud", "안녕", null);
+        given(author.getDefaultAvatarUrl()).willReturn(DEFAULT_AVATAR_URL);
+        MessageEmbed noAuthorEmbed = new EmbedBuilder().setDescription("작성자 없음").build();
+        Message pastMessage = stubPastMessage(BOT_ID, List.of(noAuthorEmbed));
+
+        MessageCreateAction sendAction = mock(MessageCreateAction.class);
+        @SuppressWarnings("unchecked")
+        RestAction<Message> mappedSendAction = mock(RestAction.class);
+        given(channel.sendMessage(any(MessageCreateData.class))).willReturn(sendAction);
+        given(sendAction.onErrorMap(any())).willAnswer(invocation -> {
+            Function<? super Throwable, ? extends Message> mapper = invocation.getArgument(0);
+            assertThat(mapper.apply(new RuntimeException("send failed"))).isNull();
+            return mappedSendAction;
+        });
+
+        // when
+        sut.onMessageReceived(event);
+
+        // then
+        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, DEFAULT_AVATAR_URL);
+    }
+
+    @Test
+    @DisplayName("생성자는 필수 UseCase 의존성이 null 이면 NullPointerException 을 발생시킨다")
+    void rejectsNullDependenciesInConstructor() {
+        assertThatThrownBy(() -> new MessageListener(null, checkIgnoreUserUseCase))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new MessageListener(convertMessageUseCase, null))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    private void stubBaseEvent(
+            String guildName, String channelName, Member eventMember, String effectiveName, String rawContent) {
+        given(event.getGuild()).willReturn(guild);
+        given(guild.getName()).willReturn(guildName);
+        given(event.getChannel()).willReturn(channel);
+        given(channel.getName()).willReturn(channelName);
+        given(event.getMember()).willReturn(eventMember);
+        given(event.getAuthor()).willReturn(author);
+        given(author.getEffectiveName()).willReturn(effectiveName);
+        given(event.getMessage()).willReturn(incomingMessage);
+        given(incomingMessage.getContentRaw()).willReturn(rawContent);
+    }
+
+    private void stubConvertableChecks(String rawContent, boolean ignored) {
+        stubBaseEvent("테스트길드", "일반", member, "유저이름", rawContent);
+        given(member.getEffectiveName()).willReturn("서버닉네임");
+        given(event.isFromType(ChannelType.PRIVATE)).willReturn(false);
+        given(author.isBot()).willReturn(false);
+        given(author.getIdLong()).willReturn(USER_ID);
+        given(channel.getIdLong()).willReturn(CHANNEL_ID);
+        given(checkIgnoreUserUseCase.execute(new CheckIgnoreUserQuery(USER_ID, CHANNEL_ID)))
+                .willReturn(ignored);
+    }
+
+    private void stubConvertedMessage(String before, String after, String avatarUrl) {
+        stubConvertableChecks(before, false);
+        given(guild.getIdLong()).willReturn(GUILD_ID);
+        given(convertMessageUseCase.execute(new ConvertMessageCommand(before, GUILD_ID, CHANNEL_ID, "서버닉네임", "유저이름")))
+                .willReturn(new ConvertMessageResult(before, after, true));
+        given(incomingMessage.getAuthor()).willReturn(author);
+        given(author.getAvatarUrl()).willReturn(avatarUrl);
+        given(incomingMessage.delete()).willReturn(deleteAction);
+    }
+
+    private Message stubPastMessage(String pastAuthorId, List<MessageEmbed> embeds) {
+        MessageHistory history = mock(MessageHistory.class);
+        @SuppressWarnings("unchecked")
+        RestAction<List<Message>> retrieveAction = mock(RestAction.class);
+        Message pastMessage = mock(Message.class);
+        User pastAuthor = mock(User.class);
+        JDA jda = mock(JDA.class);
+        SelfUser selfUser = mock(SelfUser.class);
+
+        given(channel.getHistory()).willReturn(history);
+        given(history.retrievePast(5)).willReturn(retrieveAction);
+        given(retrieveAction.complete()).willReturn(List.of(pastMessage));
+        given(event.getJDA()).willReturn(jda);
+        given(jda.getSelfUser()).willReturn(selfUser);
+        given(selfUser.getId()).willReturn(BOT_ID);
+        given(pastMessage.getAuthor()).willReturn(pastAuthor);
+        given(pastAuthor.getId()).willReturn(pastAuthorId);
+        given(pastMessage.getEmbeds()).willReturn(embeds);
+        return pastMessage;
+    }
+
+    private RestAction<Message> stubSendMessage() {
+        MessageCreateAction sendAction = mock(MessageCreateAction.class);
+        @SuppressWarnings("unchecked")
+        RestAction<Message> mappedSendAction = mock(RestAction.class);
+        given(channel.sendMessage(any(MessageCreateData.class))).willReturn(sendAction);
+        given(sendAction.onErrorMap(any())).willReturn(mappedSendAction);
+        return mappedSendAction;
+    }
+
+    private void assertFallbackNewEmbedSent(
+            Message pastMessage, RestAction<Message> mappedSendAction, String expectedAvatarUrl) {
+        verify(deleteAction).complete();
+        verify(pastMessage, never()).editMessage(any(MessageEditData.class));
+        ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
+        verify(channel).sendMessage(createCaptor.capture());
+        verify(mappedSendAction).queue();
+
+        assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", expectedAvatarUrl, "dkssud", "안녕");
+    }
+
+    private void assertNewEmbed(
+            MessageCreateData createData,
+            String expectedAuthorName,
+            String expectedAvatarUrl,
+            String before,
+            String after) {
+        List<MessageEmbed> embeds = createData.getEmbeds();
+        assertThat(embeds).hasSize(1);
+        MessageEmbed embed = embeds.getFirst();
+        assertThat(embed.getAuthor()).isNotNull();
+        assertThat(embed.getAuthor().getName()).isEqualTo(expectedAuthorName);
+        assertThat(embed.getAuthor().getIconUrl()).isEqualTo(expectedAvatarUrl);
+        assertThat(embed.getColor()).isEqualTo(EMBED_COLOR);
+        assertThat(embed.getFields())
+                .extracting(MessageEmbed.Field::getName, MessageEmbed.Field::getValue)
+                .containsExactly(tuple(before, after));
+    }
+}
