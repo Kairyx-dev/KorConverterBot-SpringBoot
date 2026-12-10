@@ -25,16 +25,7 @@ plugins {
 
 tasks.withType<JacocoCoverageVerification>().configureEach {
     dependsOn(tasks.named("test"))
-    classDirectories.setFrom(
-        files(
-            classDirectories.files.map {
-                fileTree(it) {
-                    // jOOQ 생성 클래스 제외 (Checkstyle·Spotless·ADR-0002 와 기준 통일)
-                    exclude("**/generated/**")
-                }
-            },
-        ),
-    )
+    excludeGeneratedClasses()
 
     // Gradle 기본 onlyIf(실행 데이터 존재 시에만 실행)를 해제해 실행 데이터 부재 시
     // SKIPPED 로 조용히 통과하는 것을 막고 doFirst 에서 Fail-Closed 로 실패시킨다.
