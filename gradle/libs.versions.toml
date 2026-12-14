@@ -8,7 +8,7 @@ spotless = "8.12.0"
 pitest-gradle = "1.19.0"
 pitest-core = "1.23.0"
 jooq = "3.19.40"
-flyway = "13.13.0"
+flyway = "13.14.0"
 
 # libs
 projectlombok-lombok = "1.18.48"
