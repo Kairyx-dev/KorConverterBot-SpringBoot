@@ -2,13 +2,13 @@
 # plugin
 springframework-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
-com-googel-cloud-tools-jib = "3.5.5"
+com-googel-cloud-tools-jib = "3.5.6"
 net-ltgt-errorprone = "5.2.0"
 spotless = "8.12.0"
 pitest-gradle = "1.19.0"
 pitest-core = "1.23.0"
 jooq = "3.19.40"
-flyway = "13.13.0"
+flyway = "13.14.0"
 
 # libs
 projectlombok-lombok = "1.18.48"
