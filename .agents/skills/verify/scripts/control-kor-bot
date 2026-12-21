@@ -1,0 +1,1034 @@
+#!/usr/bin/env python3
+"""Verification driver CLI for KorConverterBot-SpringBoot.
+
+Launches the real Spring Boot bootJar against a disposable PostgreSQL 17 container
+and a local Discord Gateway v10 + REST API v10 simulator, runs read-only doctor
+checks, drives Discord messages and slash commands, inspects DB and Actuator state,
+captures durable evidence, and tears down only what it started.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+CHANNEL_ALIASES = {
+    "general": "200000000000000001",
+    "secondary": "200000000000000002",
+    "dm": "290000000000000001",
+}
+EXPECTED_COMMANDS = ["eco", "ignore", "unignore", "version"]
+EXPECTED_FLYWAY_VERSION = "005"
+
+
+def find_repo_root() -> Path:
+    here = Path(__file__).resolve()
+    for parent in [here.parent, *here.parents]:
+        if (parent / "settings.gradle.kts").exists() and (parent / "korConverter").exists():
+            return parent
+    raise RuntimeError("Could not locate KorConverterBot-SpringBoot repository root")
+
+
+def parse_java_major(java_bin: Path) -> int | None:
+    try:
+        proc = subprocess.run(
+            [str(java_bin), "-version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    out = proc.stdout + "\n" + proc.stderr
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', out)
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def find_java25() -> tuple[Path, Path]:
+    candidates: list[Path] = []
+    env_home = os.environ.get("JAVA_HOME")
+    if env_home:
+        candidates.append(Path(env_home) / "bin" / "java")
+    which_java = shutil.which("java")
+    if which_java:
+        candidates.append(Path(which_java))
+    gradle_jdks = Path.home() / ".gradle" / "jdks"
+    if gradle_jdks.is_dir():
+        for entry in sorted(gradle_jdks.iterdir()):
+            cand = entry / "bin" / "java"
+            if cand.exists():
+                candidates.append(cand)
+    jvm_dir = Path("/usr/lib/jvm")
+    if jvm_dir.is_dir():
+        for entry in sorted(jvm_dir.iterdir()):
+            cand = entry / "bin" / "java"
+            if cand.exists():
+                candidates.append(cand)
+
+    for cand in candidates:
+        major = parse_java_major(cand)
+        if major is not None and major >= 25:
+            keytool = cand.parent / "keytool"
+            if not keytool.exists():
+                kt_which = shutil.which("keytool")
+                if not kt_which:
+                    raise RuntimeError(f"Found Java {major} at {cand} but keytool is missing")
+                keytool = Path(kt_which)
+            return cand, keytool
+
+    raise RuntimeError(
+        "Java 25 runtime not found (checked JAVA_HOME, PATH, ~/.gradle/jdks, /usr/lib/jvm). "
+        "Run './gradlew :boot:bootJar' once so Gradle provisions JDK 25, or set JAVA_HOME."
+    )
+
+
+def pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def git_short_sha(repo_root: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def find_boot_jar(repo_root: Path) -> Path | None:
+    libs_dir = repo_root / "korConverter" / "boot" / "build" / "libs"
+    if not libs_dir.is_dir():
+        return None
+    jars = [p for p in sorted(libs_dir.glob("boot-*.jar")) if not p.name.endswith("-plain.jar")]
+    return jars[-1] if jars else None
+
+
+def read_jar_version(repo_root: Path) -> str:
+    build_info = repo_root / "korConverter" / "boot" / "build" / "resources" / "main" / "META-INF" / "build-info.properties"
+    if build_info.exists():
+        for line in build_info.read_text(encoding="utf-8").splitlines():
+            if line.startswith("build.version="):
+                return line.split("=", 1)[1].strip()
+    build_gradle = repo_root / "build.gradle.kts"
+    if build_gradle.exists():
+        m = re.search(r'version\s*=\s*"([^"]+)"', build_gradle.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
+def state_dir_for(run_id: str) -> Path:
+    return Path(f"/tmp/kor-bot-verify-{run_id}")
+
+
+def resolve_run_id(arg_run_id: str | None) -> str:
+    run_id = arg_run_id or os.environ.get("KOR_VERIFY_RUN_ID")
+    if not run_id:
+        raise RuntimeError("Missing --run-id (or KOR_VERIFY_RUN_ID environment variable)")
+    return run_id
+
+
+def load_state(run_id: str) -> dict[str, Any]:
+    path = state_dir_for(run_id) / "state.json"
+    if not path.exists():
+        raise RuntimeError(f"State file not found for run_id={run_id}: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_state(run_id: str, state: dict[str, Any]) -> None:
+    sdir = state_dir_for(run_id)
+    sdir.mkdir(parents=True, exist_ok=True)
+    tmp = sdir / "state.json.tmp"
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(sdir / "state.json")
+
+
+def http_json(method: str, url: str, payload: dict[str, Any] | None = None, timeout: float = 10.0) -> tuple[int, Any]:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return resp.status, json.loads(raw) if raw else None
+            except json.JSONDecodeError:
+                return resp.status, raw
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            return e.code, json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            return e.code, raw
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def pid_matches_cmdline(pid: int, needle: str) -> bool:
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    if not proc_cmd.exists():
+        return False
+    try:
+        raw = proc_cmd.read_bytes().decode("utf-8", errors="replace")
+        return needle in raw
+    except OSError:
+        return False
+
+
+def stop_pid(pid: int | None, expected_cmdline_substr: str) -> str:
+    if not pid or pid <= 0:
+        return "not-started"
+    if not pid_alive(pid):
+        return "already-exited"
+    if not pid_matches_cmdline(pid, expected_cmdline_substr):
+        return f"skipped-pid-reused({pid})"
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return "already-exited"
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        if not pid_alive(pid):
+            return "terminated"
+        time.sleep(0.15)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return "killed"
+
+
+def psql_query_json(container_id: str, db_name: str, db_user: str, sql: str) -> list[dict[str, Any]]:
+    wrapped = f"SELECT COALESCE(json_agg(t), '[]'::json) FROM ({sql.rstrip(';')}) t;"
+    proc = subprocess.run(
+        ["docker", "exec", container_id, "psql", "-h", "127.0.0.1", "-U", db_user, "-d", db_name, "-t", "-A", "-c", wrapped],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql failed: {proc.stderr.strip()}")
+    out = proc.stdout.strip()
+    return json.loads(out) if out else []
+
+
+def psql_exec(container_id: str, db_name: str, db_user: str, sql: str) -> None:
+    proc = subprocess.run(
+        ["docker", "exec", container_id, "psql", "-h", "127.0.0.1", "-U", db_user, "-d", db_name, "-v", "ON_ERROR_STOP=1", "-c", sql],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"psql exec failed: {proc.stderr.strip()}")
+
+
+def generate_certs(certs_dir: Path, keytool: Path) -> tuple[Path, Path, Path]:
+    certs_dir.mkdir(parents=True, exist_ok=True)
+    key_path = certs_dir / "discord.key"
+    cert_path = certs_dir / "discord.crt"
+    ext_path = certs_dir / "san.cnf"
+    jks_path = certs_dir / "truststore.jks"
+
+    ext_path.write_text(
+        "[req]\n"
+        "distinguished_name = dn\n"
+        "x509_extensions = v3_req\n"
+        "prompt = no\n"
+        "[dn]\n"
+        "CN = discord.com\n"
+        "[v3_req]\n"
+        "subjectAltName = DNS:discord.com,DNS:gateway.discord.gg\n"
+        "basicConstraints = CA:TRUE\n"
+        "keyUsage = digitalSignature, keyEncipherment, keyCertSign\n"
+        "extendedKeyUsage = serverAuth\n",
+        encoding="utf-8",
+    )
+
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-days",
+            "7",
+            "-config",
+            str(ext_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    subprocess.run(
+        [
+            str(keytool),
+            "-importcert",
+            "-noprompt",
+            "-alias",
+            "discord-verify-sim",
+            "-file",
+            str(cert_path),
+            "-keystore",
+            str(jks_path),
+            "-storepass",
+            "changeit",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return cert_path, key_path, jks_path
+
+
+def write_evidence(state: dict[str, Any], relpath: str | None, data: Any) -> str | None:
+    if not relpath:
+        return None
+    ev_dir = Path(state["evidence_dir"]).resolve()
+    target = (ev_dir / relpath).resolve()
+    if not str(target).startswith(str(ev_dir)):
+        raise RuntimeError(f"Evidence path escapes evidence_dir: {relpath}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return str(target)
+
+
+def tail_file(path: Path, lines: int = 35) -> str:
+    if not path.exists():
+        return "(missing)"
+    content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return "\n".join(content[-lines:])
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    repo_root = find_repo_root()
+    run_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    sdir = state_dir_for(run_id)
+    if (sdir / "state.json").exists():
+        raise RuntimeError(f"Run {run_id} already exists at {sdir}. Run cleanup first or choose a new --run-id.")
+
+    evidence_dir = Path(args.evidence_dir).resolve() if args.evidence_dir else Path(f"/tmp/kor-bot-verify-evidence/{run_id}")
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+
+    jar_path = find_boot_jar(repo_root)
+    if args.rebuild or jar_path is None:
+        sys.stderr.write("[launch] Building :boot:bootJar...\n")
+        subprocess.run(["./gradlew", ":boot:bootJar", "--console=plain"], cwd=repo_root, check=True)
+        jar_path = find_boot_jar(repo_root)
+        if jar_path is None:
+            raise RuntimeError("bootJar completed but korConverter/boot/build/libs/boot-*.jar was not found")
+
+    java25, keytool = find_java25()
+    jar_version = read_jar_version(repo_root)
+    jar_sha256 = sha256_file(jar_path)
+    git_sha = git_short_sha(repo_root)
+
+    pg_port = pick_free_port()
+    server_port = pick_free_port()
+    mgmt_port = pick_free_port()
+    socks_port = pick_free_port()
+    control_port = pick_free_port()
+
+    db_name = "kor_converter_verify"
+    db_user = "verify"
+    db_pass = "verify"
+    token = f"verify-token-{run_id}"
+
+    sdir.mkdir(parents=True, exist_ok=True)
+    cert_path, key_path, jks_path = generate_certs(sdir / "certs", keytool)
+    hosts_path = sdir / "hosts"
+    hosts_path.write_text("127.0.0.1 localhost discord.com gateway.discord.gg\n::1 localhost\n", encoding="utf-8")
+
+    state: dict[str, Any] = {
+        "run_id": run_id,
+        "repo_root": str(repo_root),
+        "state_dir": str(sdir),
+        "evidence_dir": str(evidence_dir),
+        "jar_path": str(jar_path),
+        "jar_version": jar_version,
+        "jar_sha256": jar_sha256,
+        "git_sha": git_sha,
+        "java_bin": str(java25),
+        "token": token,
+        "db": {
+            "host": "127.0.0.1",
+            "port": pg_port,
+            "name": db_name,
+            "user": db_user,
+            "password": db_pass,
+            "container_name": f"kor-bot-verify-pg-{run_id}",
+            "container_id": None,
+        },
+        "ports": {
+            "pg": pg_port,
+            "server": server_port,
+            "management": mgmt_port,
+            "socks": socks_port,
+            "control": control_port,
+        },
+        "pids": {
+            "sim": None,
+            "bot": None,
+        },
+        "logs": {
+            "sim": str(sdir / "discord-sim.log"),
+            "bot": str(sdir / "bot.log"),
+        },
+    }
+    save_state(run_id, state)
+
+    # 1. Start disposable PostgreSQL 17 container
+    docker_cmd = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        state["db"]["container_name"],
+        "-e",
+        f"POSTGRES_DB={db_name}",
+        "-e",
+        f"POSTGRES_USER={db_user}",
+        "-e",
+        f"POSTGRES_PASSWORD={db_pass}",
+        "-p",
+        f"127.0.0.1:{pg_port}:5432",
+        "postgres:17-alpine",
+    ]
+    proc = subprocess.run(docker_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+    container_id = proc.stdout.strip()
+    state["db"]["container_id"] = container_id
+    save_state(run_id, state)
+
+    # Wait until PostgreSQL finishes init AND accepts TCP SELECT 1 on host-mapped port
+    pg_deadline = time.monotonic() + 45.0
+    pg_ready = False
+    while time.monotonic() < pg_deadline:
+        try:
+            rows = psql_query_json(container_id, db_name, db_user, "SELECT 1 AS ok")
+            if rows and rows[0].get("ok") == 1:
+                with socket.create_connection(("127.0.0.1", pg_port), timeout=1.0):
+                    pg_ready = True
+                    break
+        except Exception:
+            pass
+        time.sleep(0.4)
+    if not pg_ready:
+        raise RuntimeError(f"PostgreSQL container {container_id} did not become ready in time")
+
+    # 2. Start local Discord simulator
+    sim_script = Path(__file__).resolve().parent / "discord_sim.py"
+    sim_log = open(state["logs"]["sim"], "wb")
+    sim_proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(sim_script),
+            "--socks-port",
+            str(socks_port),
+            "--control-port",
+            str(control_port),
+            "--cert",
+            str(cert_path),
+            "--key",
+            str(key_path),
+            "--token",
+            token,
+        ],
+        stdout=sim_log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    sim_log.close()
+    state["pids"]["sim"] = sim_proc.pid
+    save_state(run_id, state)
+
+    sim_deadline = time.monotonic() + 15.0
+    sim_ready = False
+    while time.monotonic() < sim_deadline:
+        if not pid_alive(sim_proc.pid):
+            raise RuntimeError(f"discord_sim exited early:\n{tail_file(Path(state['logs']['sim']))}")
+        try:
+            code, _ = http_json("GET", f"http://127.0.0.1:{control_port}/status", timeout=1.0)
+            if code == 200:
+                sim_ready = True
+                break
+        except Exception:
+            pass
+        time.sleep(0.2)
+    if not sim_ready:
+        raise RuntimeError(f"discord_sim failed to listen:\n{tail_file(Path(state['logs']['sim']))}")
+
+    # 3. Start real Spring Boot bootJar
+    app_yml = repo_root / "runtime" / "cfg" / "application.yml"
+    bot_env = os.environ.copy()
+    bot_env.update(
+        {
+            "DB_HOST": "127.0.0.1",
+            "DB_PORT": str(pg_port),
+            "DB_NAME": db_name,
+            "DB_USER_NAME": db_user,
+            "DB_PASSWORD": db_pass,
+            "DISCORD_BOT_TOKEN": token,
+            "TZ": "Asia/Seoul",
+        }
+    )
+    bot_cmd = [
+        str(java25),
+        f"-Djdk.net.hosts.file={hosts_path}",
+        "-DsocksProxyHost=127.0.0.1",
+        f"-DsocksProxyPort={socks_port}",
+        "-DsocksNonProxyHosts=localhost|127.0.0.1",
+        f"-Djavax.net.ssl.trustStore={jks_path}",
+        "-Djavax.net.ssl.trustStorePassword=changeit",
+        "-jar",
+        str(jar_path),
+        f"--spring.config.location=file:{app_yml}",
+        f"--server.port={server_port}",
+        f"--management.server.port={mgmt_port}",
+        "--management.otlp.metrics.export.enabled=false",
+        "--management.opentelemetry.tracing.export.otlp.enabled=false",
+        "--management.opentelemetry.logging.export.otlp.enabled=false",
+    ]
+    bot_log = open(state["logs"]["bot"], "wb")
+    bot_proc = subprocess.Popen(
+        bot_cmd,
+        cwd=sdir,
+        env=bot_env,
+        stdout=bot_log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    bot_log.close()
+    state["pids"]["bot"] = bot_proc.pid
+    save_state(run_id, state)
+
+    # 4. Wait until Flyway 005 + Actuator UP + JDA READY + all 4 slash commands registered
+    deadline = time.monotonic() + float(args.timeout)
+    last_reason = "starting"
+    while time.monotonic() < deadline:
+        if not pid_alive(bot_proc.pid):
+            raise RuntimeError(
+                f"Bot JVM exited prematurely (pid={bot_proc.pid}).\n"
+                f"--- bot.log ---\n{tail_file(Path(state['logs']['bot']))}\n"
+                f"--- discord-sim.log ---\n{tail_file(Path(state['logs']['sim']))}"
+            )
+        try:
+            h_code, h_body = http_json("GET", f"http://127.0.0.1:{mgmt_port}/actuator/health", timeout=1.5)
+            health_ok = h_code == 200 and isinstance(h_body, dict) and h_body.get("status") == "UP"
+            if not health_ok:
+                last_reason = f"actuator health={h_code}:{h_body}"
+                time.sleep(0.4)
+                continue
+
+            s_code, s_body = http_json("GET", f"http://127.0.0.1:{control_port}/status", timeout=1.5)
+            cmds = sorted(s_body.get("registered_commands", [])) if isinstance(s_body, dict) else []
+            gw_ok = s_code == 200 and isinstance(s_body, dict) and s_body.get("gateway_ready") is True
+            cmds_ok = cmds == EXPECTED_COMMANDS
+            if not (gw_ok and cmds_ok):
+                last_reason = f"gateway_ready={gw_ok}, registered_commands={cmds}"
+                time.sleep(0.4)
+                continue
+
+            fw_rows = psql_query_json(
+                container_id,
+                db_name,
+                db_user,
+                "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 1",
+            )
+            fw_ok = bool(fw_rows) and fw_rows[0].get("version") == EXPECTED_FLYWAY_VERSION and fw_rows[0].get("success") is True
+            if not fw_ok:
+                last_reason = f"flyway_latest={fw_rows}"
+                time.sleep(0.4)
+                continue
+
+            bot_log_text = Path(state["logs"]["bot"]).read_text(encoding="utf-8", errors="replace")
+            if "Finished Loading!" not in bot_log_text:
+                last_reason = "waiting for JDA Finished Loading!"
+                time.sleep(0.4)
+                continue
+
+            out = {
+                "status": "ready",
+                "run_id": run_id,
+                "state_dir": str(sdir),
+                "evidence_dir": str(evidence_dir),
+                "jar_version": jar_version,
+                "git_sha": git_sha,
+                "ports": state["ports"],
+                "pids": state["pids"],
+                "pg_container_id": container_id[:12],
+                "flyway_version": EXPECTED_FLYWAY_VERSION,
+                "registered_commands": cmds,
+                "export_hint": f"export KOR_VERIFY_RUN_ID={run_id}",
+            }
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            last_reason = str(exc)
+            time.sleep(0.4)
+
+    raise RuntimeError(
+        f"Timed out waiting for readiness ({last_reason}). Run cleanup with --run-id {run_id}.\n"
+        f"--- bot.log ---\n{tail_file(Path(state['logs']['bot']))}\n"
+        f"--- discord-sim.log ---\n{tail_file(Path(state['logs']['sim']))}"
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    checks: dict[str, Any] = {}
+    ok = True
+
+    def record(name: str, passed: bool, detail: Any) -> None:
+        nonlocal ok
+        checks[name] = {"ok": passed, "detail": detail}
+        if not passed:
+            ok = False
+
+    # Process checks
+    sim_pid = state["pids"]["sim"]
+    bot_pid = state["pids"]["bot"]
+    record("sim_process", pid_alive(sim_pid) and pid_matches_cmdline(sim_pid, "discord_sim.py"), {"pid": sim_pid})
+    record("bot_process", pid_alive(bot_pid) and pid_matches_cmdline(bot_pid, Path(state["jar_path"]).name), {"pid": bot_pid})
+
+    # Build freshness check
+    jar_path = Path(state["jar_path"])
+    jar_match = jar_path.exists() and sha256_file(jar_path) == state["jar_sha256"]
+    record(
+        "build_match",
+        jar_match,
+        {"jar_version": state["jar_version"], "git_sha": state["git_sha"], "jar_path": str(jar_path)},
+    )
+
+    # Docker PostgreSQL check
+    cid = state["db"]["container_id"]
+    try:
+        insp = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", cid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        pg_running = insp.returncode == 0 and insp.stdout.strip() == "true"
+        record("postgres_container", pg_running, {"container_id": cid[:12], "port": state["ports"]["pg"]})
+    except Exception as exc:
+        record("postgres_container", False, str(exc))
+
+    # Flyway check
+    try:
+        fw_rows = psql_query_json(
+            cid,
+            state["db"]["name"],
+            state["db"]["user"],
+            "SELECT version, description, success FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 1",
+        )
+        fw_ok = bool(fw_rows) and fw_rows[0].get("version") == EXPECTED_FLYWAY_VERSION and fw_rows[0].get("success") is True
+        record("flyway_schema", fw_ok, fw_rows[0] if fw_rows else None)
+    except Exception as exc:
+        record("flyway_schema", False, str(exc))
+
+    # Actuator health & info
+    mgmt_port = state["ports"]["management"]
+    try:
+        code, body = http_json("GET", f"http://127.0.0.1:{mgmt_port}/actuator/health", timeout=3.0)
+        record("actuator_health", code == 200 and isinstance(body, dict) and body.get("status") == "UP", {"status_code": code, "body": body})
+    except Exception as exc:
+        record("actuator_health", False, str(exc))
+
+    try:
+        code, body = http_json("GET", f"http://127.0.0.1:{mgmt_port}/actuator/info", timeout=3.0)
+        build_info = body.get("build", {}) if isinstance(body, dict) else {}
+        info_ok = (
+            code == 200
+            and build_info.get("artifact") == "boot"
+            and build_info.get("version") == state["jar_version"]
+        )
+        record("actuator_info", info_ok, {"status_code": code, "body": body})
+    except Exception as exc:
+        record("actuator_info", False, str(exc))
+
+    # Discord simulator readiness & registered commands
+    control_port = state["ports"]["control"]
+    try:
+        code, body = http_json("GET", f"http://127.0.0.1:{control_port}/status", timeout=3.0)
+        cmds = sorted(body.get("registered_commands", [])) if isinstance(body, dict) else []
+        gw_ok = code == 200 and isinstance(body, dict) and body.get("gateway_ready") is True and cmds == EXPECTED_COMMANDS
+        record(
+            "discord_gateway",
+            gw_ok,
+            {
+                "gateway_ready": body.get("gateway_ready") if isinstance(body, dict) else False,
+                "gateway_intents": body.get("gateway_intents") if isinstance(body, dict) else None,
+                "presence_status": body.get("presence_status") if isinstance(body, dict) else None,
+                "registered_commands": cmds,
+            },
+        )
+    except Exception as exc:
+        record("discord_gateway", False, str(exc))
+
+    result = {
+        "healthy": ok,
+        "run_id": run_id,
+        "evidence_dir": state["evidence_dir"],
+        "checks": checks,
+    }
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+def resolve_channel(channel_arg: str) -> str:
+    return CHANNEL_ALIASES.get(channel_arg, channel_arg)
+
+
+def cmd_send_message(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    is_dm = args.dm or args.channel == "dm"
+    ch_id = resolve_channel(args.channel)
+    nickname = None if args.no_nickname else args.nickname
+    payload = {
+        "channel_id": ch_id,
+        "dm": is_dm,
+        "user_id": args.user_id,
+        "username": args.username,
+        "global_name": args.global_name,
+        "nickname": nickname,
+        "bot": args.bot,
+        "avatar": args.avatar,
+        "content": args.content,
+        "wait_ms": args.wait_ms,
+    }
+    code, resp = http_json(
+        "POST",
+        f"http://127.0.0.1:{state['ports']['control']}/dispatch/message",
+        payload=payload,
+        timeout=max(5.0, args.wait_ms / 1000.0 + 3.0),
+    )
+    if code != 200:
+        print(json.dumps({"error": resp, "status_code": code}, indent=2, ensure_ascii=False))
+        return 1
+
+    # Also capture DB message_log rows for direct side-effect verification
+    db_rows = psql_query_json(
+        state["db"]["container_id"],
+        state["db"]["name"],
+        state["db"]["user"],
+        "SELECT id, guild, channel, channel_id, nick_name, effective_name, message, is_converted, converted_message, created_at "
+        "FROM message_log ORDER BY id DESC LIMIT 10",
+    )
+    result = {
+        "action": "send-message",
+        "run_id": run_id,
+        "input": payload,
+        "discord": resp,
+        "db_message_log_recent": db_rows,
+    }
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_slash(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    ch_id = resolve_channel(args.channel)
+    options = []
+    if args.content is not None:
+        options.append({"name": "content", "type": 3, "value": args.content})
+    payload = {
+        "command": args.command,
+        "in_guild": not args.no_guild,
+        "channel_id": ch_id,
+        "user_id": args.user_id,
+        "username": args.username,
+        "global_name": args.global_name,
+        "nickname": None if args.no_nickname else args.nickname,
+        "options": options,
+        "timeout_ms": args.timeout_ms,
+    }
+    code, resp = http_json(
+        "POST",
+        f"http://127.0.0.1:{state['ports']['control']}/dispatch/slash",
+        payload=payload,
+        timeout=max(5.0, args.timeout_ms / 1000.0 + 3.0),
+    )
+    if code != 200:
+        print(json.dumps({"error": resp, "status_code": code}, indent=2, ensure_ascii=False))
+        return 1
+
+    ignore_rows = psql_query_json(
+        state["db"]["container_id"],
+        state["db"]["name"],
+        state["db"]["user"],
+        "SELECT id, user_id, channel_id, name, version, created_at, updated_at FROM ignore_user ORDER BY id ASC",
+    )
+    result = {
+        "action": "slash",
+        "run_id": run_id,
+        "input": payload,
+        "discord": resp,
+        "db_ignore_user": ignore_rows,
+    }
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_channel_state(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    ch_id = resolve_channel(args.channel)
+    code, resp = http_json("GET", f"http://127.0.0.1:{state['ports']['control']}/channel/{ch_id}/messages")
+    result = {"run_id": run_id, "status_code": code, "channel": resp}
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if code == 200 else 1
+
+
+def cmd_db_query(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    if args.sql:
+        sql = args.sql
+    else:
+        queries = {
+            "ignore_user": "SELECT id, user_id, channel_id, name, version, created_at, updated_at FROM ignore_user ORDER BY id ASC",
+            "message_log": "SELECT id, guild, channel, channel_id, nick_name, effective_name, message, is_converted, converted_message, created_at FROM message_log ORDER BY id ASC",
+            "flyway_schema_history": "SELECT installed_rank, version, description, success FROM flyway_schema_history ORDER BY installed_rank ASC",
+        }
+        sql = queries[args.table]
+    rows = psql_query_json(state["db"]["container_id"], state["db"]["name"], state["db"]["user"], sql)
+    result = {"run_id": run_id, "sql": sql, "row_count": len(rows), "rows": rows}
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_actuator(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    ep = args.endpoint.lstrip("/")
+    url = f"http://127.0.0.1:{state['ports']['management']}/actuator/{ep}"
+    code, body = http_json("GET", url, timeout=5.0)
+    result = {"run_id": run_id, "url": url, "status_code": code, "body": body}
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if code == 200 else 1
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    psql_exec(
+        state["db"]["container_id"],
+        state["db"]["name"],
+        state["db"]["user"],
+        "TRUNCATE TABLE ignore_user, message_log RESTART IDENTITY;",
+    )
+    code, body = http_json(
+        "POST",
+        f"http://127.0.0.1:{state['ports']['control']}/reset",
+        payload={"empty_channels": args.empty_channels},
+    )
+    print(json.dumps({"run_id": run_id, "db_truncated": True, "sim_reset": code == 200, "detail": body}, indent=2))
+    return 0 if code == 200 else 1
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+
+    bot_status = stop_pid(state["pids"].get("bot"), Path(state["jar_path"]).name)
+    sim_status = stop_pid(state["pids"].get("sim"), "discord_sim.py")
+
+    cid = state["db"].get("container_id")
+    pg_status = "not-started"
+    if cid:
+        proc = subprocess.run(
+            ["docker", "rm", "-f", cid],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=20,
+        )
+        pg_status = "removed" if proc.returncode == 0 else f"remove-error:{proc.stderr.strip()}"
+
+    sdir = Path(state["state_dir"])
+    if sdir.exists():
+        shutil.rmtree(sdir)
+
+    ev_dir = Path(state["evidence_dir"])
+    ev_files = sorted(str(p.relative_to(ev_dir)) for p in ev_dir.rglob("*") if p.is_file()) if ev_dir.exists() else []
+
+    out = {
+        "run_id": run_id,
+        "bot": bot_status,
+        "sim": sim_status,
+        "postgres": pg_status,
+        "state_dir_removed": not sdir.exists(),
+        "evidence_dir_preserved": ev_dir.exists(),
+        "evidence_dir": str(ev_dir),
+        "evidence_files": ev_files,
+    }
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="control-kor-bot", description="KorConverterBot-SpringBoot verification driver")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_launch = sub.add_parser("launch", help="Start disposable Postgres, Discord simulator, and real bootJar")
+    p_launch.add_argument("--run-id", help="Unique run identifier for concurrent isolation")
+    p_launch.add_argument("--evidence-dir", help="Directory for durable proof artifacts (preserved by cleanup)")
+    p_launch.add_argument("--rebuild", action="store_true", help="Force './gradlew :boot:bootJar' before launching")
+    p_launch.add_argument("--timeout", type=int, default=60, help="Readiness timeout in seconds (default: 60)")
+    p_launch.set_defaults(func=cmd_launch)
+
+    p_doc = sub.add_parser("doctor", help="Read-only health, build, schema, and Discord readiness check")
+    p_doc.add_argument("--run-id")
+    p_doc.add_argument("--save-evidence", help="Relative path under evidence_dir to save JSON output")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_msg = sub.add_parser("send-message", help="Dispatch a Discord MESSAGE_CREATE event and observe side effects")
+    p_msg.add_argument("--run-id")
+    p_msg.add_argument("--content", required=True, help="Raw message content")
+    p_msg.add_argument("--channel", default="general", help="Channel alias (general|secondary|dm) or numeric snowflake")
+    p_msg.add_argument("--user-id", default="300000000000000001")
+    p_msg.add_argument("--username", default="alice")
+    p_msg.add_argument("--global-name", default="Alice")
+    p_msg.add_argument("--nickname", default="AliceNick")
+    p_msg.add_argument("--no-nickname", action="store_true", help="Omit guild nickname (member.nick = null)")
+    p_msg.add_argument("--bot", action="store_true", help="Mark message author as a bot")
+    p_msg.add_argument("--dm", action="store_true", help="Dispatch as a Private/DM channel message")
+    p_msg.add_argument("--avatar", default=None, help="Discord avatar hash (omit for null/default avatar)")
+    p_msg.add_argument("--wait-ms", type=int, default=1200, help="Settle window in ms (default: 1200)")
+    p_msg.add_argument("--save-evidence")
+    p_msg.set_defaults(func=cmd_send_message)
+
+    p_slash = sub.add_parser("slash", help="Dispatch a Discord INTERACTION_CREATE slash command and wait for reply")
+    p_slash.add_argument("--run-id")
+    p_slash.add_argument("--command", required=True, help="Slash command name (version|eco|ignore|unignore|<any>)")
+    p_slash.add_argument("--content", default=None, help="Optional 'content' string option (used by /eco)")
+    p_slash.add_argument("--channel", default="general", help="Channel alias (general|secondary|dm) or numeric snowflake")
+    p_slash.add_argument("--user-id", default="300000000000000001")
+    p_slash.add_argument("--username", default="alice")
+    p_slash.add_argument("--global-name", default="Alice")
+    p_slash.add_argument("--nickname", default="AliceNick")
+    p_slash.add_argument("--no-nickname", action="store_true", help="Omit guild nickname")
+    p_slash.add_argument("--no-guild", action="store_true", help="Send without guild/member (tests user effectiveName fallback)")
+    p_slash.add_argument("--timeout-ms", type=int, default=5000)
+    p_slash.add_argument("--save-evidence")
+    p_slash.set_defaults(func=cmd_slash)
+
+    p_ch = sub.add_parser("channel-state", help="Read simulated Discord channel messages")
+    p_ch.add_argument("--run-id")
+    p_ch.add_argument("--channel", default="general")
+    p_ch.add_argument("--save-evidence")
+    p_ch.set_defaults(func=cmd_channel_state)
+
+    p_db = sub.add_parser("db-query", help="Read-only query against disposable PostgreSQL")
+    p_db.add_argument("--run-id")
+    p_db.add_argument("--table", choices=["ignore_user", "message_log", "flyway_schema_history"], default="ignore_user")
+    p_db.add_argument("--sql", help="Custom read-only SELECT query")
+    p_db.add_argument("--save-evidence")
+    p_db.set_defaults(func=cmd_db_query)
+
+    p_act = sub.add_parser("actuator", help="Query Spring Boot Actuator endpoint on management port")
+    p_act.add_argument("--run-id")
+    p_act.add_argument("--endpoint", required=True, help="e.g. health, info, metrics, metrics/converter.message.convert")
+    p_act.add_argument("--save-evidence")
+    p_act.set_defaults(func=cmd_actuator)
+
+    p_rst = sub.add_parser("reset", help="Truncate DB tables and reset simulated Discord channel history to baseline")
+    p_rst.add_argument("--run-id")
+    p_rst.add_argument("--empty-channels", action="store_true", help="Reset channels with zero seed messages")
+    p_rst.set_defaults(func=cmd_reset)
+
+    p_cln = sub.add_parser("cleanup", help="Tear down exact PIDs, Postgres container, and scratch dir; preserve evidence")
+    p_cln.add_argument("--run-id")
+    p_cln.set_defaults(func=cmd_cleanup)
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return args.func(args)
+    except Exception as exc:
+        sys.stderr.write(f"[control-kor-bot] ERROR: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
