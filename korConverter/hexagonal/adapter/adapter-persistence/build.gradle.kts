@@ -23,7 +23,6 @@ dependencies {
     jooqCodegen(libs.jooq.codegen)
     jooqCodegen("org.jooq:jooq-meta-extensions:${libs.versions.jooq.get()}")
 
-    testImplementation(libs.springframework.boot.starter.test)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.testcontainers.junit)
 }

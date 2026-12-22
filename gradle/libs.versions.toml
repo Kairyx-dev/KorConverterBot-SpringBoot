@@ -59,7 +59,7 @@ com-uber-nullaway = { group = "com.uber.nullaway", name = "nullaway", version.re
 # 이 [libraries] 항목은 Dependabot 이 bump 대상 artifact 를 인식하게 하려고 존재한다.
 palantir-java-format = { group = "com.palantir.javaformat", name = "palantir-java-format", version.ref = "palantir-java-format" }
 
-# for domain
+# for test-conventions (:domain, :application)
 junit-bom = { group = "org.junit", name = "junit-bom", version.ref = "junit-bom" }
 junit-platform-launcher = { group = "org.junit.platform", name = "junit-platform-launcher" }
 junit-jupiter-api = { group = "org.junit.jupiter", name = "junit-jupiter-api" }
