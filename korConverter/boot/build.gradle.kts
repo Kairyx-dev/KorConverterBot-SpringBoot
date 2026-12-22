@@ -12,7 +12,6 @@ dependencies {
     implementation(project(":application"))
     implementation(project(":domain"))
 
-    testImplementation(libs.springframework.boot.starter.test)
     testImplementation(libs.archunit.junit5)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.testcontainers.junit)
