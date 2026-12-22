@@ -2,29 +2,33 @@
 (***************************************************************************)
 (* Formal model of KorConverterBot's Discord message-replacement protocol. *)
 (*                                                                         *)
-(* Covered code (sync commit 409e2c2546e58b666edd0f29954f08e1735368b1):    *)
+(* Covered code (sync commit 51d701b1ec07c6d0c7f1506d1f115ddea31bd673):    *)
 (*   - korConverter/hexagonal/adapter/adapter-bot/src/main/java/org/       *)
 (*     specter/converter/adapter/bot/listener/MessageListener.java         *)
-(*       * onMessageReceived (lines 55-69)                                 *)
-(*       * isConvertableEvent (lines 71-97)                                *)
-(*       * convertAndSend (lines 99-126)                                   *)
-(*       * sendEmbed (lines 128-149)                                       *)
-(*       * editEmbed (lines 151-189)                                       *)
+(*       * onMessageReceived (lines 52-67)                                 *)
+(*       * isConvertableEvent (lines 69-95)                                *)
+(*       * convertAndSend (lines 97-135)                                   *)
+(*       * deleteOriginal (lines 137-147)                                  *)
+(*       * sendEmbed (lines 149-159)                                       *)
+(*       * editEmbed (lines 161-194)                                       *)
 (*   - .../entity/UnEditableMessageException.java                          *)
-(*       * notEmbed, notMyBot, diffName                                    *)
+(*       * diffName, notEmbed, notMyBot, noPastMessage                     *)
 (*   - .../configuration/BotAutoConfiguration.java                         *)
 (*       * jda() (lines 72-95: JDABuilder.createDefault uses single-thread *)
-(*         InterfacedEventManager; RestAction.queue() runs asynchronously) *)
+(*         InterfacedEventManager; all REST calls run via .complete())     *)
 (*                                                                         *)
 (* Atomicity mapping:                                                      *)
 (*   - Single JDA Gateway event thread runs onMessageReceived one event    *)
 (*     at a time.                                                          *)
-(*   - Synchronous Discord REST calls (.complete()):                       *)
-(*       1) event.getMessage().delete().complete()  [line 120]             *)
-(*       2) history.retrievePast(5).complete()      [line 154]             *)
-(*   - Asynchronous Discord REST calls (.queue()):                         *)
-(*       3) channel.sendMessage(data).onErrorMap(...).queue() [lines 137-148] *)
-(*       4) message.editMessage(data).onErrorMap(...).queue() [lines 179-188] *)
+(*   - Synchronous Discord REST calls (.complete()) in replace-then-delete *)
+(*     order:                                                              *)
+(*       1) history.retrievePast(5).complete()      [lines 165-168]        *)
+(*       2a) message.editMessage(data).complete()   [line 193]             *)
+(*       2b) channel.sendMessage(data).complete()   [line 158]             *)
+(*       3) event.getMessage().delete().complete()  [line 139]             *)
+(*   - Any REST failure in (1), (2a), or (2b) is caught at lines 124-132   *)
+(*     and returns before (3) deleteOriginal runs, leaving the user's      *)
+(*     original message intact.                                            *)
 (***************************************************************************)
 
 EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -32,7 +36,7 @@ EXTENDS Naturals, Sequences, FiniteSets, TLC
 CONSTANTS
     Authors,        \* Distinct Discord authors, e.g. {"Alice", "Bob"}
     MaxMsgs,        \* Maximum user messages posted per trace, e.g. 2
-    AllowAsyncFail  \* TRUE to model Discord API errors swallowed by onErrorMap
+    AllowAsyncFail  \* TRUE to model Discord API errors on any REST call
 
 VARIABLES
     channel,          \* Sequence of Discord messages in channel (oldest -> newest)
@@ -41,17 +45,19 @@ VARIABLES
     nextEmbedId,      \* Next bot embed id to allocate (101..)
     msgAuthor,        \* Function: msgId -> author (for posted user messages)
     msgConv,          \* Function: msgId -> BOOLEAN (ConvertMessageResult.converted())
-    listenerPc,       \* "idle" | "delete_orig" | "retrieve_past"
+    listenerPc,       \* "idle" | "retrieve_past" | "edit_embed" | "send_embed" | "delete_orig"
     activeMsg,        \* Current msgId being processed by MessageListener (0 if idle)
-    inFlight,         \* Set of async RestAction.queue() requests not yet finished
-    deletedMsgs,      \* Set of user msgIds deleted at MessageListener.java:120
-    crashedMsgs,      \* Set of user msgIds lost to uncaught NoSuchElementException (:154)
-    droppedAsyncMsgs, \* Set of user msgIds whose async send/edit failed in onErrorMap
-    badEditAttempted  \* TRUE if editEmbed ever queued an edit on a non-bot_embed message
+    editTarget,       \* Embed message id selected by retrievePast for edit_embed (0 otherwise)
+    editFields,       \* Embed field snapshot captured at retrievePast for edit_embed ({} otherwise)
+    inFlight,         \* Set of async RestAction.queue() requests (empty in sync protocol)
+    deletedMsgs,      \* Set of user msgIds deleted at MessageListener.java:139
+    crashedMsgs,      \* Set of user msgIds lost to an uncaught exception after deletion
+    droppedAsyncMsgs, \* Set of deleted user msgIds whose replacement REST call failed
+    badEditAttempted  \* TRUE if editEmbed ever targets a non-bot_embed message
 
 vars == <<
     channel, pendingEvents, nextMsgId, nextEmbedId,
-    msgAuthor, msgConv, listenerPc, activeMsg,
+    msgAuthor, msgConv, listenerPc, activeMsg, editTarget, editFields,
     inFlight, deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted
 >>
 
@@ -78,10 +84,10 @@ ReplaceEmbedFields(seq, tid, newFields) ==
         THEN [seq[i] EXCEPT !.fields = newFields]
         ELSE seq[i]]
 
-\* Mirrors MessageListener.editEmbed guards (lines 156-173):
-\*   - !message.getEmbeds().isEmpty()     (line 159 -> notEmbed)
-\*   - isMyBot                            (lines 156-157, 163 -> notMyBot)
-\*   - existEmbed.getAuthor().getName().equals(authorName) (lines 168-173 -> diffName)
+\* Mirrors MessageListener.editEmbed guards (lines 170-187):
+\*   - !message.getEmbeds().isEmpty()     (line 173 -> notEmbed)
+\*   - isMyBot                            (lines 170-171, 177 -> notMyBot)
+\*   - existEmbed.getAuthor().getName().equals(authorName) (lines 182-187 -> diffName)
 HasEmbed(msg)              == msg.kind \in {"bot_embed", "other_bot_embed"}
 IsMyBot(msg)               == msg.kind = "bot_embed"
 MatchesAuthor(msg, author) == msg.author = author
@@ -98,6 +104,8 @@ Init ==
     /\ msgConv = [m \in {} |-> FALSE]
     /\ listenerPc = "idle"
     /\ activeMsg = 0
+    /\ editTarget = 0
+    /\ editFields = {}
     /\ inFlight = {}
     /\ deletedMsgs = {}
     /\ crashedMsgs = {}
@@ -120,11 +128,11 @@ UserPostsMessage ==
        /\ nextMsgId' = nextMsgId + 1
        /\ msgAuthor' = msgAuthor @@ (mid :> author)
        /\ msgConv' = msgConv @@ (mid :> conv)
-       /\ UNCHANGED <<nextEmbedId, listenerPc, activeMsg, inFlight,
-                      deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
+       /\ UNCHANGED <<nextEmbedId, listenerPc, activeMsg, editTarget, editFields,
+                      inFlight, deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
 
-\* MessageListener.onMessageReceived (lines 55-68) + isConvertableEvent (lines 71-97)
-\* + convertAndSend (lines 100-111):
+\* MessageListener.onMessageReceived (lines 52-67) + isConvertableEvent (lines 69-95)
+\* + convertAndSend (lines 97-109):
 \*   Case A: !result.converted() (or skipped by isConvertableEvent) -> returns without deleting.
 ListenerSkipsUnconverted ==
     /\ listenerPc = "idle"
@@ -133,119 +141,151 @@ ListenerSkipsUnconverted ==
        /\ msgConv[mid] = FALSE
        /\ pendingEvents' = Tail(pendingEvents)
        /\ UNCHANGED <<channel, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                      listenerPc, activeMsg, inFlight, deletedMsgs,
-                      crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
+                      listenerPc, activeMsg, editTarget, editFields, inFlight,
+                      deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
 
-\*   Case B: result.converted() == TRUE -> advances to line 120 delete().complete().
+\*   Case B: result.converted() == TRUE -> enters editEmbed (line 119) before any delete.
 ListenerAcceptsConvertible ==
     /\ listenerPc = "idle"
     /\ Len(pendingEvents) > 0
     /\ LET mid == Head(pendingEvents) IN
        /\ msgConv[mid] = TRUE
        /\ pendingEvents' = Tail(pendingEvents)
-       /\ listenerPc' = "delete_orig"
+       /\ listenerPc' = "retrieve_past"
        /\ activeMsg' = mid
        /\ UNCHANGED <<channel, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                      inFlight, deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
+                      editTarget, editFields, inFlight, deletedMsgs, crashedMsgs,
+                      droppedAsyncMsgs, badEditAttempted>>
 
-\* MessageListener.convertAndSend line 120:
-\*   event.getMessage().delete().complete();
-\* Synchronously removes the user's original message from Discord.
-ListenerDeletesOriginal ==
-    /\ listenerPc = "delete_orig"
-    /\ channel' = RemoveById(channel, activeMsg)
-    /\ deletedMsgs' = deletedMsgs \cup {activeMsg}
-    /\ listenerPc' = "retrieve_past"
-    /\ UNCHANGED <<pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                   activeMsg, inFlight, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
-
-\* MessageListener.editEmbed line 154:
-\*   Message message = history.retrievePast(5).complete().getFirst();
-\* When channel is empty after deletion, List.getFirst() throws NoSuchElementException,
-\* which escapes catch (UnEditableMessageException) at line 122.
-ListenerCrashesOnEmptyChannel ==
+\* MessageListener.editEmbed lines 163-191:
+\*   history.retrievePast(5).complete() filters out activeMsg (incomingMessageId).
+\*   Top remaining message passes CanEditTop(top, author); captures EmbedBuilder
+\*   snapshot and prepares synchronous message.editMessage(data).complete().
+ListenerRetrievePastSelectsEdit ==
     /\ listenerPc = "retrieve_past"
-    /\ Len(channel) = 0
-    /\ crashedMsgs' = crashedMsgs \cup {activeMsg}
+    /\ LET past == RemoveById(channel, activeMsg) IN
+       /\ Len(past) > 0
+       /\ LET top == past[Len(past)]
+              mid == activeMsg
+              author == msgAuthor[mid]
+          IN
+          /\ CanEditTop(top, author)
+          /\ editTarget' = top.id
+          /\ editFields' = top.fields \cup {mid}
+          /\ badEditAttempted' = (badEditAttempted \/ (top.kind # "bot_embed"))
+          /\ listenerPc' = "edit_embed"
+          /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                         activeMsg, inFlight, deletedMsgs, crashedMsgs, droppedAsyncMsgs>>
+
+\* MessageListener.editEmbed lines 163-187 -> catch (UnEditableMessageException) lines 120-123:
+\*   Either no past message exists after filtering out activeMsg (noPastMessage)
+\*   or top remaining message fails CanEditTop (notEmbed / notMyBot / diffName).
+\*   Transitions to sendEmbed fallback.
+ListenerRetrievePastFallsBackToSend ==
+    /\ listenerPc = "retrieve_past"
+    /\ LET past == RemoveById(channel, activeMsg)
+           author == msgAuthor[activeMsg]
+       IN
+       /\ IF Len(past) = 0 THEN TRUE ELSE ~CanEditTop(past[Len(past)], author)
+       /\ listenerPc' = "send_embed"
+       /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                      activeMsg, editTarget, editFields, inFlight, deletedMsgs,
+                      crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
+
+\* Discord REST error on history.retrievePast(5).complete() (line 165):
+\*   Caught by convertAndSend catch (RuntimeException) (lines 124-132), returns
+\*   without calling deleteOriginal.
+ListenerRetrievePastFails ==
+    /\ AllowAsyncFail
+    /\ listenerPc = "retrieve_past"
+    /\ droppedAsyncMsgs' = IF activeMsg \in deletedMsgs
+                           THEN droppedAsyncMsgs \cup {activeMsg}
+                           ELSE droppedAsyncMsgs
     /\ listenerPc' = "idle"
     /\ activeMsg' = 0
     /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                   inFlight, deletedMsgs, droppedAsyncMsgs, badEditAttempted>>
+                   editTarget, editFields, inFlight, deletedMsgs, crashedMsgs,
+                   badEditAttempted>>
 
-\* MessageListener.editEmbed lines 154-188:
-\*   Top message passes CanEditTop(top, author).
-\*   Captures snapshot (top.fields \cup {mid}) via EmbedBuilder(existEmbed).addField(...)
-\*   and queues ASYNC message.editMessage(data).onErrorMap(...).queue().
-ListenerQueuesEditEmbed ==
-    /\ listenerPc = "retrieve_past"
-    /\ Len(channel) > 0
-    /\ LET top == channel[Len(channel)]
-           mid == activeMsg
-           author == msgAuthor[mid]
-       IN
-       /\ CanEditTop(top, author)
-       /\ inFlight' = inFlight \cup {
-              [op |-> "edit", targetId |-> top.id, author |-> author,
-               newFields |-> top.fields \cup {mid}, msg |-> mid]
-          }
-       /\ badEditAttempted' = (badEditAttempted \/ (top.kind # "bot_embed"))
-       /\ listenerPc' = "idle"
-       /\ activeMsg' = 0
-       /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                      deletedMsgs, crashedMsgs, droppedAsyncMsgs>>
+\* MessageListener.editEmbed line 193:
+\*   Synchronous message.editMessage(data).complete() succeeds with HTTP 200,
+\*   then convertAndSend advances to deleteOriginal (line 134).
+ListenerEditEmbedCompletes ==
+    /\ listenerPc = "edit_embed"
+    /\ channel' = ReplaceEmbedFields(channel, editTarget, editFields)
+    /\ editTarget' = 0
+    /\ editFields' = {}
+    /\ listenerPc' = "delete_orig"
+    /\ UNCHANGED <<pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                   activeMsg, inFlight, deletedMsgs, crashedMsgs, droppedAsyncMsgs,
+                   badEditAttempted>>
 
-\* MessageListener.editEmbed lines 159-173 -> catch (UnEditableMessageException) line 122
-\* -> sendEmbed lines 128-149:
-\*   Top message fails CanEditTop(top, author).
-\*   Queues ASYNC channel.sendMessage(data).onErrorMap(...).queue().
-ListenerQueuesSendEmbed ==
-    /\ listenerPc = "retrieve_past"
-    /\ Len(channel) > 0
-    /\ LET top == channel[Len(channel)]
-           mid == activeMsg
-           author == msgAuthor[mid]
-       IN
-       /\ ~CanEditTop(top, author)
-       /\ inFlight' = inFlight \cup {
-              [op |-> "send", targetId |-> 0, author |-> author,
-               newFields |-> {mid}, msg |-> mid]
-          }
-       /\ listenerPc' = "idle"
-       /\ activeMsg' = 0
-       /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                      deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
-
-\* Async JDA Requester completes POST /channels/{c}/messages (sendEmbed line 148).
-AsyncSendCompletes ==
-    \E req \in inFlight :
-        /\ req.op = "send"
-        /\ channel' = Append(channel, [id |-> nextEmbedId, kind |-> "bot_embed",
-                                       author |-> req.author, fields |-> req.newFields])
-        /\ nextEmbedId' = nextEmbedId + 1
-        /\ inFlight' = inFlight \ {req}
-        /\ UNCHANGED <<pendingEvents, nextMsgId, msgAuthor, msgConv, listenerPc, activeMsg,
-                       deletedMsgs, crashedMsgs, droppedAsyncMsgs, badEditAttempted>>
-
-\* Async JDA Requester completes PATCH /channels/{c}/messages/{id} (editEmbed line 188).
-\* Overwrites the target embed with the full EmbedBuilder snapshot captured at queue time.
-AsyncEditCompletes ==
-    \E req \in inFlight :
-        /\ req.op = "edit"
-        /\ channel' = ReplaceEmbedFields(channel, req.targetId, req.newFields)
-        /\ inFlight' = inFlight \ {req}
-        /\ UNCHANGED <<pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                       listenerPc, activeMsg, deletedMsgs, crashedMsgs, droppedAsyncMsgs,
-                       badEditAttempted>>
-
-\* Async JDA Requester hits a Discord API error (5xx, 429, permissions);
-\* onErrorMap(throwable -> null) (lines 139-147, 180-187) logs and swallows it.
-AsyncRestActionFails ==
+\* Discord REST error on message.editMessage(data).complete() (line 193):
+\*   Caught by convertAndSend catch (RuntimeException) (lines 124-132), returns
+\*   without calling deleteOriginal.
+ListenerEditEmbedFails ==
     /\ AllowAsyncFail
-    /\ \E req \in inFlight :
-        /\ inFlight' = inFlight \ {req}
-        /\ droppedAsyncMsgs' = droppedAsyncMsgs \cup {req.msg}
-        /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
-                       listenerPc, activeMsg, deletedMsgs, crashedMsgs, badEditAttempted>>
+    /\ listenerPc = "edit_embed"
+    /\ droppedAsyncMsgs' = IF activeMsg \in deletedMsgs
+                           THEN droppedAsyncMsgs \cup {activeMsg}
+                           ELSE droppedAsyncMsgs
+    /\ editTarget' = 0
+    /\ editFields' = {}
+    /\ listenerPc' = "idle"
+    /\ activeMsg' = 0
+    /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                   inFlight, deletedMsgs, crashedMsgs, badEditAttempted>>
+
+\* MessageListener.sendEmbed line 158:
+\*   Synchronous channel.sendMessage(data).complete() succeeds with HTTP 200,
+\*   then convertAndSend advances to deleteOriginal (line 134).
+ListenerSendEmbedCompletes ==
+    /\ listenerPc = "send_embed"
+    /\ channel' = Append(channel, [id |-> nextEmbedId, kind |-> "bot_embed",
+                                   author |-> msgAuthor[activeMsg], fields |-> {activeMsg}])
+    /\ nextEmbedId' = nextEmbedId + 1
+    /\ listenerPc' = "delete_orig"
+    /\ UNCHANGED <<pendingEvents, nextMsgId, msgAuthor, msgConv, activeMsg,
+                   editTarget, editFields, inFlight, deletedMsgs, crashedMsgs,
+                   droppedAsyncMsgs, badEditAttempted>>
+
+\* Discord REST error on channel.sendMessage(data).complete() (line 158):
+\*   Caught by convertAndSend catch (RuntimeException) (lines 124-132), returns
+\*   without calling deleteOriginal.
+ListenerSendEmbedFails ==
+    /\ AllowAsyncFail
+    /\ listenerPc = "send_embed"
+    /\ droppedAsyncMsgs' = IF activeMsg \in deletedMsgs
+                           THEN droppedAsyncMsgs \cup {activeMsg}
+                           ELSE droppedAsyncMsgs
+    /\ listenerPc' = "idle"
+    /\ activeMsg' = 0
+    /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                   editTarget, editFields, inFlight, deletedMsgs, crashedMsgs,
+                   badEditAttempted>>
+
+\* MessageListener.deleteOriginal line 139:
+\*   Synchronous event.getMessage().delete().complete() succeeds after replacement.
+ListenerDeleteOriginalCompletes ==
+    /\ listenerPc = "delete_orig"
+    /\ channel' = RemoveById(channel, activeMsg)
+    /\ deletedMsgs' = deletedMsgs \cup {activeMsg}
+    /\ listenerPc' = "idle"
+    /\ activeMsg' = 0
+    /\ UNCHANGED <<pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                   editTarget, editFields, inFlight, crashedMsgs, droppedAsyncMsgs,
+                   badEditAttempted>>
+
+\* Discord REST error on event.getMessage().delete().complete() (lines 139-146):
+\*   Logged and swallowed; replacement embed is already published and original message stays.
+ListenerDeleteOriginalFails ==
+    /\ AllowAsyncFail
+    /\ listenerPc = "delete_orig"
+    /\ listenerPc' = "idle"
+    /\ activeMsg' = 0
+    /\ UNCHANGED <<channel, pendingEvents, nextMsgId, nextEmbedId, msgAuthor, msgConv,
+                   editTarget, editFields, inFlight, deletedMsgs, crashedMsgs,
+                   droppedAsyncMsgs, badEditAttempted>>
 
 \* Valid quiescent end state (all bounded messages posted, handled, and settled).
 Done ==
@@ -259,13 +299,15 @@ Next ==
     \/ UserPostsMessage
     \/ ListenerSkipsUnconverted
     \/ ListenerAcceptsConvertible
-    \/ ListenerDeletesOriginal
-    \/ ListenerCrashesOnEmptyChannel
-    \/ ListenerQueuesEditEmbed
-    \/ ListenerQueuesSendEmbed
-    \/ AsyncSendCompletes
-    \/ AsyncEditCompletes
-    \/ AsyncRestActionFails
+    \/ ListenerRetrievePastSelectsEdit
+    \/ ListenerRetrievePastFallsBackToSend
+    \/ ListenerRetrievePastFails
+    \/ ListenerEditEmbedCompletes
+    \/ ListenerEditEmbedFails
+    \/ ListenerSendEmbedCompletes
+    \/ ListenerSendEmbedFails
+    \/ ListenerDeleteOriginalCompletes
+    \/ ListenerDeleteOriginalFails
     \/ Done
 
 Spec == Init /\ [][Next]_vars
