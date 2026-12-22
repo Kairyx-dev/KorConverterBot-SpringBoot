@@ -36,6 +36,17 @@ class UnEditableMessageExceptionTest {
     }
 
     @Test
+    @DisplayName("noPastMessage 팩토리는 직전 메시지 부재 사유를 담은 체크 예외를 생성한다")
+    void createsNoPastMessageExceptionWithNoPastMessage() {
+        UnEditableMessageException exception = UnEditableMessageException.noPastMessage();
+
+        assertThat(exception)
+                .isInstanceOf(Exception.class)
+                .isNotInstanceOf(RuntimeException.class)
+                .hasMessage("No Past Message");
+    }
+
+    @Test
     @DisplayName("생성자는 전달받은 사유 메시지를 그대로 보존한다")
     void preservesCustomMessageInConstructor() {
         UnEditableMessageException exception = new UnEditableMessageException("직접 지정한 편집 불가 사유");

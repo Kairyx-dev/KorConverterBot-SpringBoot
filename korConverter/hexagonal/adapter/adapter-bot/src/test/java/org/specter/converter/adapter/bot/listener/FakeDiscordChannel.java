@@ -58,8 +58,7 @@ final class FakeDiscordChannel {
         lenient().when(channel.getName()).thenReturn("일반");
 
         MessageHistory history = mock(MessageHistory.class);
-        @SuppressWarnings("unchecked")
-        RestAction<List<Message>> retrieveAction = mock(RestAction.class);
+        RestAction<List<Message>> retrieveAction = mock();
         lenient().when(channel.getHistory()).thenReturn(history);
         lenient().when(history.retrievePast(5)).thenReturn(retrieveAction);
         lenient().when(retrieveAction.complete()).thenAnswer(invocation -> snapshotLatest(5));
@@ -88,8 +87,7 @@ final class FakeDiscordChannel {
         lenient().when(msg.getContentDisplay()).thenReturn(content);
         lenient().when(msg.getEmbeds()).thenReturn(List.of());
 
-        @SuppressWarnings("unchecked")
-        AuditableRestAction<Void> deleteAction = mock(AuditableRestAction.class);
+        AuditableRestAction<Void> deleteAction = mock();
         lenient().when(msg.delete()).thenReturn(deleteAction);
         lenient().when(deleteAction.complete()).thenAnswer(invocation -> {
             messages.removeIf(item -> item.getIdLong() == id);
@@ -157,9 +155,7 @@ final class FakeDiscordChannel {
         });
         lenient()
                 .doAnswer(invocation -> {
-                    @SuppressWarnings("unchecked")
                     Consumer<Message> success = invocation.getArgument(0);
-                    @SuppressWarnings("unchecked")
                     Consumer<Throwable> failure = invocation.getArgument(1);
                     deferredAsyncQueue.addLast(() -> {
                         if (sendFailure != null) {
@@ -210,9 +206,7 @@ final class FakeDiscordChannel {
         });
         lenient()
                 .doAnswer(invocation -> {
-                    @SuppressWarnings("unchecked")
                     Consumer<Message> success = invocation.getArgument(0);
-                    @SuppressWarnings("unchecked")
                     Consumer<Throwable> failure = invocation.getArgument(1);
                     deferredAsyncQueue.addLast(() -> {
                         if (editFailure != null) {
