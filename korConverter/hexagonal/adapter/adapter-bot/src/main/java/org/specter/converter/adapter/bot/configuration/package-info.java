@@ -9,4 +9,7 @@
 ///
 /// ## 명명 규약
 /// - 모듈별 자동 설정 클래스는 `{Adapter}AutoConfiguration`으로 명명한다(예: [BotAutoConfiguration]).
+@NullMarked
 package org.specter.converter.adapter.bot.configuration;
+
+import org.jspecify.annotations.NullMarked;

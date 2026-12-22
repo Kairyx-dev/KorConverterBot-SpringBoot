@@ -6,4 +6,7 @@
 /// - [DatabaseHealthIndicator]는 이미 이 모듈에 존재하는 jOOQ [org.jooq.DSLContext]를 사용해
 ///   경량 연결 점검 쿼리를 수행하며, [org.specter.converter.adapter.persistence.configuration.PersistenceAutoConfiguration]이
 ///   빈으로 등록한다.
+@NullMarked
 package org.specter.converter.adapter.persistence.health;
+
+import org.jspecify.annotations.NullMarked;

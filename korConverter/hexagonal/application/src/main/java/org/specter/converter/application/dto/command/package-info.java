@@ -10,4 +10,7 @@
 ///
 /// ## 명명 규약
 /// - `{Verb}{Subject}Command` (예: [AddIgnoreUserCommand], [RemoveIgnoreUserCommand])
+@NullMarked
 package org.specter.converter.application.dto.command;
+
+import org.jspecify.annotations.NullMarked;

@@ -5,4 +5,7 @@
 /// - 각 모듈(`:adapter-bot`, `:adapter-persistence`, `:configuration`)의 빈은 교차 모듈 `@ComponentScan` 대신
 ///   각 모듈의 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`에
 ///   선언된 `@AutoConfiguration` 클래스를 통해 자동 조립된다.
+@NullMarked
 package org.specter.converter.boot;
+
+import org.jspecify.annotations.NullMarked;

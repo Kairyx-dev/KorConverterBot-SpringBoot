@@ -7,7 +7,8 @@
 ///   `eventType`([String]), `aggregateId`(`long`), `occurredAt`([java.time.Instant]), `aggregateVersion`(`long`)
 ///   5개 필드를 필수로 갖춘다. `aggregateId`는 `ADR-0001`의 DB `BIGSERIAL` 전략에 따라 `UUID`가 아닌 `long`을 사용한다.
 /// - **시각 주입**: `occurredAt`은 도메인 내부에서 시스템 시계를 호출하지 않고 Application 계층이 전달한 [java.time.Instant]를 기록한다.
-/// - **외부 의존 금지**: `:domain` 모듈 순수성 원칙에 따라 프레임워크·로깅·Lombok·JSpecify 의존을 금지한다.
+/// - **외부 의존 금지**: `:domain` 모듈 순수성 원칙에 따라 프레임워크·로깅·Lombok 의존을 금지한다
+///   (`ADR-0005`에 따라 컴파일 전용 `org.jspecify`만 예외 허용).
 ///
 /// ## 이벤트 진화 규칙
 /// - 필드 추가는 하위 호환을 유지하는 선택적·가산적 확장으로 수행한다.
@@ -17,4 +18,7 @@
 /// ## 명명 규약
 /// - 상위 봉인 인터페이스: `{AggregateRoot}Event` (예: [IgnoreUserEvent])
 /// - 구체 이벤트 레코드: `{AggregateRoot}{PastTenseVerb}Event` (예: [IgnoreUserAddedEvent], [IgnoreUserRemovedEvent])
+@NullMarked
 package org.specter.converter.domain.event;
+
+import org.jspecify.annotations.NullMarked;

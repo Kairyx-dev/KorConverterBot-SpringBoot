@@ -6,4 +6,7 @@
 ///   `:application`이나 `:domain` 계층으로 노출하거나 역참조하지 않는다.
 /// - **패키지명 유지**: `entity` 패키지명은 역사적 명명으로, 도메인 엔티티가 아닌
 ///   어댑터 내부 보조 타입을 수용한다(신규 도메인·어댑터 타입에는 금지 접미사 `*Entity`를 사용하지 않는다).
+@NullMarked
 package org.specter.converter.adapter.bot.entity;
+
+import org.jspecify.annotations.NullMarked;

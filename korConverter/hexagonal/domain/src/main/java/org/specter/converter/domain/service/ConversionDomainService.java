@@ -1,5 +1,6 @@
 package org.specter.converter.domain.service;
 
+import org.jspecify.annotations.Nullable;
 import org.specter.converter.domain.model.KeyboardIndex;
 import org.specter.converter.domain.model.KrDataIndex;
 
@@ -52,7 +53,8 @@ public class ConversionDomainService {
         return indexInfo;
     }
 
-    private KrDataIndex handleKeyboardChar(StringBuilder res, Integer engPosition, KrDataIndex indexInfo, char engCh) {
+    private KrDataIndex handleKeyboardChar(
+            StringBuilder res, @Nullable Integer engPosition, KrDataIndex indexInfo, char engCh) {
         if (engPosition == null) { // 영어키가 아닌경우 (특수문자 혹은 띄어쓰기)
             indexInfo = handleSpecialChar(engCh, res, indexInfo);
         } else if (engPosition < KeyboardIndex.KOR_KEY_JUNGSUNG_START_POSITION) { // 자음
@@ -209,7 +211,7 @@ public class ConversionDomainService {
         return returnIndex;
     }
 
-    private Character makeEndOfIndex(KrDataIndex indexInfo) {
+    private @Nullable Character makeEndOfIndex(KrDataIndex indexInfo) {
         if (indexInfo.chosungIndexed() && indexInfo.jungsungIndexed()) { // 초성 + 중성으로 조합이 가능 함
             return composeSyllableFromIndex(indexInfo);
         }
@@ -331,7 +333,7 @@ public class ConversionDomainService {
     }
 
     /// 두 자모를 하나의 복자음 또는 복모음으로 결합해 반환하며, 조합 불가 시 `null`을 반환한다.
-    private Character makeDoubleChar(char first, char second) {
+    private @Nullable Character makeDoubleChar(char first, char second) {
         return KeyboardIndex.COMBINATION_MAP.get(String.valueOf(first) + second);
     }
 }
