@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Build and package Jib tar
-        run: ./gradlew build :boot:jibBuildTar
+        run: ./gradlew build :boot:jibBuildTar --no-configuration-cache
 
       - name: Copy files SSH
         uses: appleboy/scp-action@v1

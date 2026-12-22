@@ -1,3 +1,4 @@
+import com.google.cloud.tools.jib.gradle.JibTask
 import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 plugins {
@@ -15,6 +16,15 @@ plugins {
 
 tasks.withType<BootJar>().configureEach {
     enabled = true
+}
+
+// Jib 3.5.5 태스크(BuildTarTask, BuildImageTask, BuildDockerTask)는 직렬화 시 DefaultProject를
+// 참조해 Configuration Cache와 비호환이다(GoogleContainerTools/jib#3132).
+// 로컬에서 별도 플래그 없이 Jib 태스크를 호출해도 빌드가 실패하지 않도록 예외를 선언한다.
+tasks.withType<JibTask>().configureEach {
+    notCompatibleWithConfigurationCache(
+        "Jib tasks reference DefaultProject at serialization time (GoogleContainerTools/jib#3132)",
+    )
 }
 
 springBoot {
