@@ -302,6 +302,99 @@ class MessageListenerTest {
                 .isInstanceOf(NullPointerException.class);
     }
 
+    @Test
+    @DisplayName("빈 채널의 첫 변환 메시지도 예외 없이 신규 임베드로 대체된다")
+    void sendsNewEmbedWithoutCrashingInEmptyChannel() {
+        FakeDiscordChannel fakeChannel = new FakeDiscordChannel(GUILD_ID, CHANNEL_ID, BOT_ID);
+        stubRealAuthor("유저이름", "서버닉네임", AVATAR_URL);
+        stubConversion("dkssud", "안녕");
+        Message incoming = fakeChannel.postUserMessage(author, "dkssud");
+
+        sut.onMessageReceived(fakeChannel.eventFor(incoming, member));
+        fakeChannel.drainAsyncQueue();
+
+        assertThat(fakeChannel.messages()).hasSize(1).doesNotContain(incoming);
+        assertThat(fakeChannel.allBotEmbedFields())
+                .extracting(MessageEmbed.Field::getName, MessageEmbed.Field::getValue)
+                .containsExactly(tuple("dkssud", "안녕"));
+    }
+
+    @Test
+    @DisplayName("동일 사용자가 연속으로 메시지를 보내도 이전 변환 내용이 덮어쓰기로 유실되지 않는다")
+    void preservesAllMessagesWhenSameAuthorSendsConsecutively() {
+        FakeDiscordChannel fakeChannel = new FakeDiscordChannel(GUILD_ID, CHANNEL_ID, BOT_ID);
+        stubRealAuthor("유저이름", "서버닉네임", AVATAR_URL);
+        stubConversion("dkssud", "안녕");
+        stubConversion("qksrkq", "반갑");
+        fakeChannel.postBotEmbed(buildAuthorEmbed("gkgk", "하하"));
+
+        Message first = fakeChannel.postUserMessage(author, "dkssud");
+        sut.onMessageReceived(fakeChannel.eventFor(first, member));
+        Message second = fakeChannel.postUserMessage(author, "qksrkq");
+        sut.onMessageReceived(fakeChannel.eventFor(second, member));
+        fakeChannel.drainAsyncQueue();
+
+        assertThat(fakeChannel.messages()).doesNotContain(first, second);
+        assertThat(fakeChannel.allBotEmbedFields())
+                .extracting(MessageEmbed.Field::getName, MessageEmbed.Field::getValue)
+                .containsExactly(tuple("gkgk", "하하"), tuple("dkssud", "안녕"), tuple("qksrkq", "반갑"));
+    }
+
+    @Test
+    @DisplayName("신규 임베드 전송이 Discord 오류로 실패하면 사용자 원본 메시지가 삭제되지 않는다")
+    void preservesOriginalMessageWhenSendEmbedFails() {
+        FakeDiscordChannel fakeChannel = new FakeDiscordChannel(GUILD_ID, CHANNEL_ID, BOT_ID);
+        stubRealAuthor("유저이름", "서버닉네임", AVATAR_URL);
+        stubConversion("dkssud", "안녕");
+        fakeChannel.postUserMessage(mock(User.class), "이전 일반 메시지");
+        Message incoming = fakeChannel.postUserMessage(author, "dkssud");
+        fakeChannel.failSendWith(new RuntimeException("Discord 503"));
+
+        sut.onMessageReceived(fakeChannel.eventFor(incoming, member));
+        fakeChannel.drainAsyncQueue();
+
+        assertThat(fakeChannel.messages()).contains(incoming);
+    }
+
+    @Test
+    @DisplayName("기존 임베드 수정이 Discord 오류로 실패하면 사용자 원본 메시지가 삭제되지 않는다")
+    void preservesOriginalMessageWhenEditEmbedFails() {
+        FakeDiscordChannel fakeChannel = new FakeDiscordChannel(GUILD_ID, CHANNEL_ID, BOT_ID);
+        stubRealAuthor("유저이름", "서버닉네임", AVATAR_URL);
+        stubConversion("dkssud", "안녕");
+        fakeChannel.postBotEmbed(buildAuthorEmbed("gkgk", "하하"));
+        Message incoming = fakeChannel.postUserMessage(author, "dkssud");
+        fakeChannel.failEditWith(new RuntimeException("Discord 503"));
+
+        sut.onMessageReceived(fakeChannel.eventFor(incoming, member));
+        fakeChannel.drainAsyncQueue();
+
+        assertThat(fakeChannel.messages()).contains(incoming);
+    }
+
+    private MessageEmbed buildAuthorEmbed(String before, String after) {
+        return new EmbedBuilder()
+                .setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL)
+                .addField(before, after, false)
+                .setColor(EMBED_COLOR)
+                .build();
+    }
+
+    private void stubRealAuthor(String effectiveName, String nickname, String avatarUrl) {
+        given(author.getIdLong()).willReturn(USER_ID);
+        given(author.isBot()).willReturn(false);
+        given(author.getEffectiveName()).willReturn(effectiveName);
+        given(author.getAvatarUrl()).willReturn(avatarUrl);
+        given(member.getEffectiveName()).willReturn(nickname);
+        given(checkIgnoreUserUseCase.execute(new CheckIgnoreUserQuery(USER_ID, CHANNEL_ID)))
+                .willReturn(false);
+    }
+
+    private void stubConversion(String before, String after) {
+        given(convertMessageUseCase.execute(new ConvertMessageCommand(before, GUILD_ID, CHANNEL_ID, "서버닉네임", "유저이름")))
+                .willReturn(new ConvertMessageResult(before, after, true));
+    }
+
     private void stubBaseEvent(
             String guildName, String channelName, Member eventMember, String effectiveName, String rawContent) {
         given(event.getGuild()).willReturn(guild);
