@@ -1,17 +1,24 @@
 package org.specter.converter.architecture;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+import org.jspecify.annotations.NullMarked;
 
 /// 헥사고날 아키텍처와 순수 DDD 계층 의존 방향을 컴파일 산출물 수준에서 검증하는 ArchUnit 테스트.
 ///
 /// Gradle 모듈 의존성 선언과 별도로 패키지 간 금지 의존성을 기계적으로 검증해
 /// 도메인 순수성, 애플리케이션 프레임워크 비의존성, 인바운드 어댑터의 도메인 격리,
 /// 어댑터 간 상호 독립성이 회귀하지 않도록 방어한다.
-@AnalyzeClasses(packages = "org.specter.converter")
+@AnalyzeClasses(packages = "org.specter.converter", importOptions = ImportOption.DoNotIncludeTests.class)
 class ArchitectureTest {
 
     /// 도메인 순수성 규칙: `..domain..` 패키지는 Spring(`org.springframework..`) 및 Jakarta(`jakarta..`)에 의존할 수 없다.
@@ -87,4 +94,26 @@ class ArchitectureTest {
             .should()
             .dependOnClassesThat()
             .resideInAPackage("..adapter.bot..");
+
+    /// 전 프로덕션 패키지 `@NullMarked` 선언 규칙: jOOQ 생성 패키지(`..generated..`)를 제외한 모든 프로덕션 클래스는
+    /// `@NullMarked`가 선언된 패키지에 속해야 한다(`ADR-0005`).
+    ///
+    /// `NullAway:OnlyNullMarked=true` 모드에서는 신규 패키지에 `package-info.java` 또는 `@NullMarked`가 누락되면
+    /// 해당 패키지 전체가 오류 없이 NullAway 검사에서 조용히 제외되므로, 모든 프로덕션 클래스의 소속 패키지를
+    /// 검사해 `package-info.java` 미작성 및 `@NullMarked` 누락을 모두 빌드 시점에 차단한다.
+    @ArchTest
+    static final ArchRule ALL_PRODUCTION_PACKAGES_MUST_BE_NULL_MARKED = classes()
+            .that()
+            .resideOutsideOfPackage("..generated..")
+            .should(new ArchCondition<>("reside in a @NullMarked package") {
+                @Override
+                public void check(JavaClass item, ConditionEvents events) {
+                    if (!item.getPackage().isAnnotatedWith(NullMarked.class)) {
+                        String message = String.format(
+                                "Package <%s> (containing %s) is missing @NullMarked on package-info.java",
+                                item.getPackageName(), item.getName());
+                        events.add(SimpleConditionEvent.violated(item, message));
+                    }
+                }
+            });
 }
