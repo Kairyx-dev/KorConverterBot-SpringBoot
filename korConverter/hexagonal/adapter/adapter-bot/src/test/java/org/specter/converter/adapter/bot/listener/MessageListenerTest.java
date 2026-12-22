@@ -1,6 +1,7 @@
 package org.specter.converter.adapter.bot.listener;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.groups.Tuple.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,7 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.awt.Color;
 import java.util.List;
-import java.util.function.Function;
+import java.util.function.Consumer;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.Guild;
@@ -175,10 +176,7 @@ class MessageListenerTest {
                 .build();
         Message pastMessage = stubPastMessage(BOT_ID, List.of(existingEmbed));
         MessageEditAction editAction = mock(MessageEditAction.class);
-        @SuppressWarnings("unchecked")
-        RestAction<Message> mappedEditAction = mock(RestAction.class);
         given(pastMessage.editMessage(any(MessageEditData.class))).willReturn(editAction);
-        given(editAction.onErrorMap(any())).willReturn(mappedEditAction);
 
         // when
         sut.onMessageReceived(event);
@@ -187,7 +185,7 @@ class MessageListenerTest {
         verify(deleteAction).complete();
         ArgumentCaptor<MessageEditData> editCaptor = ArgumentCaptor.forClass(MessageEditData.class);
         verify(pastMessage).editMessage(editCaptor.capture());
-        verify(mappedEditAction).queue();
+        verify(editAction).queue(any(), any());
         verify(channel, never()).sendMessage(any(MessageCreateData.class));
 
         List<MessageEmbed> editedEmbeds = editCaptor.getValue().getEmbeds();
@@ -201,28 +199,26 @@ class MessageListenerTest {
     }
 
     @Test
-    @DisplayName("임베드 수정 요청에서 오류가 발생하면 onErrorMap 콜백이 예외를 삼키고 null 을 반환한다")
-    void swallowsErrorInEditEmbedErrorMapper() {
+    @DisplayName("임베드 수정 요청에서 오류가 발생하면 실패 콜백이 예외를 삼키고 성공 콜백도 안전하게 동작한다")
+    void handlesErrorInEditEmbedFailureCallback() {
         // given
         stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
         MessageEmbed existingEmbed =
                 new EmbedBuilder().setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL).build();
         Message pastMessage = stubPastMessage(BOT_ID, List.of(existingEmbed));
         MessageEditAction editAction = mock(MessageEditAction.class);
-        @SuppressWarnings("unchecked")
-        RestAction<Message> mappedEditAction = mock(RestAction.class);
         given(pastMessage.editMessage(any(MessageEditData.class))).willReturn(editAction);
-        given(editAction.onErrorMap(any())).willAnswer(invocation -> {
-            Function<? super Throwable, ? extends Message> mapper = invocation.getArgument(0);
-            assertThat(mapper.apply(new RuntimeException("edit failed"))).isNull();
-            return mappedEditAction;
-        });
 
         // when
         sut.onMessageReceived(event);
 
         // then
-        verify(mappedEditAction).queue();
+        ArgumentCaptor<Consumer<Message>> successCaptor = ArgumentCaptor.captor();
+        ArgumentCaptor<Consumer<Throwable>> failureCaptor = ArgumentCaptor.captor();
+        verify(editAction).queue(successCaptor.capture(), failureCaptor.capture());
+        assertThatCode(() -> successCaptor.getValue().accept(pastMessage)).doesNotThrowAnyException();
+        assertThatCode(() -> failureCaptor.getValue().accept(new RuntimeException("edit failed")))
+                .doesNotThrowAnyException();
     }
 
     @Test
@@ -231,13 +227,13 @@ class MessageListenerTest {
         // given
         stubConvertedMessage("dkssud", "안녕", AVATAR_URL);
         Message pastMessage = stubPastMessage(BOT_ID, List.of());
-        RestAction<Message> mappedSendAction = stubSendMessage();
+        MessageCreateAction sendAction = stubSendMessage();
 
         // when
         sut.onMessageReceived(event);
 
         // then
-        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+        assertFallbackNewEmbedSent(pastMessage, sendAction, AVATAR_URL);
     }
 
     @Test
@@ -248,13 +244,13 @@ class MessageListenerTest {
         MessageEmbed otherBotEmbed =
                 new EmbedBuilder().setAuthor("서버닉네임 (유저이름)", null, AVATAR_URL).build();
         Message pastMessage = stubPastMessage(OTHER_USER_ID, List.of(otherBotEmbed));
-        RestAction<Message> mappedSendAction = stubSendMessage();
+        MessageCreateAction sendAction = stubSendMessage();
 
         // when
         sut.onMessageReceived(event);
 
         // then
-        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+        assertFallbackNewEmbedSent(pastMessage, sendAction, AVATAR_URL);
     }
 
     @Test
@@ -265,13 +261,13 @@ class MessageListenerTest {
         MessageEmbed differentAuthorEmbed =
                 new EmbedBuilder().setAuthor("다른닉네임 (다른유저)", null, AVATAR_URL).build();
         Message pastMessage = stubPastMessage(BOT_ID, List.of(differentAuthorEmbed));
-        RestAction<Message> mappedSendAction = stubSendMessage();
+        MessageCreateAction sendAction = stubSendMessage();
 
         // when
         sut.onMessageReceived(event);
 
         // then
-        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, AVATAR_URL);
+        assertFallbackNewEmbedSent(pastMessage, sendAction, AVATAR_URL);
     }
 
     @Test
@@ -282,22 +278,19 @@ class MessageListenerTest {
         given(author.getDefaultAvatarUrl()).willReturn(DEFAULT_AVATAR_URL);
         MessageEmbed noAuthorEmbed = new EmbedBuilder().setDescription("작성자 없음").build();
         Message pastMessage = stubPastMessage(BOT_ID, List.of(noAuthorEmbed));
-
-        MessageCreateAction sendAction = mock(MessageCreateAction.class);
-        @SuppressWarnings("unchecked")
-        RestAction<Message> mappedSendAction = mock(RestAction.class);
-        given(channel.sendMessage(any(MessageCreateData.class))).willReturn(sendAction);
-        given(sendAction.onErrorMap(any())).willAnswer(invocation -> {
-            Function<? super Throwable, ? extends Message> mapper = invocation.getArgument(0);
-            assertThat(mapper.apply(new RuntimeException("send failed"))).isNull();
-            return mappedSendAction;
-        });
+        MessageCreateAction sendAction = stubSendMessage();
 
         // when
         sut.onMessageReceived(event);
 
         // then
-        assertFallbackNewEmbedSent(pastMessage, mappedSendAction, DEFAULT_AVATAR_URL);
+        assertFallbackNewEmbedSent(pastMessage, sendAction, DEFAULT_AVATAR_URL);
+        ArgumentCaptor<Consumer<Message>> successCaptor = ArgumentCaptor.captor();
+        ArgumentCaptor<Consumer<Throwable>> failureCaptor = ArgumentCaptor.captor();
+        verify(sendAction).queue(successCaptor.capture(), failureCaptor.capture());
+        assertThatCode(() -> successCaptor.getValue().accept(pastMessage)).doesNotThrowAnyException();
+        assertThatCode(() -> failureCaptor.getValue().accept(new RuntimeException("send failed")))
+                .doesNotThrowAnyException();
     }
 
     @Test
@@ -364,22 +357,19 @@ class MessageListenerTest {
         return pastMessage;
     }
 
-    private RestAction<Message> stubSendMessage() {
+    private MessageCreateAction stubSendMessage() {
         MessageCreateAction sendAction = mock(MessageCreateAction.class);
-        @SuppressWarnings("unchecked")
-        RestAction<Message> mappedSendAction = mock(RestAction.class);
         given(channel.sendMessage(any(MessageCreateData.class))).willReturn(sendAction);
-        given(sendAction.onErrorMap(any())).willReturn(mappedSendAction);
-        return mappedSendAction;
+        return sendAction;
     }
 
     private void assertFallbackNewEmbedSent(
-            Message pastMessage, RestAction<Message> mappedSendAction, String expectedAvatarUrl) {
+            Message pastMessage, MessageCreateAction sendAction, String expectedAvatarUrl) {
         verify(deleteAction).complete();
         verify(pastMessage, never()).editMessage(any(MessageEditData.class));
         ArgumentCaptor<MessageCreateData> createCaptor = ArgumentCaptor.forClass(MessageCreateData.class);
         verify(channel).sendMessage(createCaptor.capture());
-        verify(mappedSendAction).queue();
+        verify(sendAction).queue(any(), any());
 
         assertNewEmbed(createCaptor.getValue(), "서버닉네임 (유저이름)", expectedAvatarUrl, "dkssud", "안녕");
     }

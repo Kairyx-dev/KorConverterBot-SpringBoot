@@ -15,7 +15,6 @@ import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
 import net.dv8tion.jda.api.utils.messages.MessageCreateData;
 import net.dv8tion.jda.api.utils.messages.MessageEditBuilder;
 import net.dv8tion.jda.api.utils.messages.MessageEditData;
-import org.jspecify.annotations.NullMarked;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.specter.converter.adapter.bot.entity.UnEditableMessageException;
@@ -34,7 +33,6 @@ import org.specter.converter.application.port.input.ConvertMessageUseCase;
 ///   신규 Embed 전송) 등 JDA 플랫폼 종속 처리는 이 리스너 내부에만 격리한다.
 /// - **트랜잭션 비개시**: 리스너 내부에서 트랜잭션을 시작하지 않으며, 각 UseCase 호출이
 ///   `configuration` 모듈에서 조립된 독립 관측·트랜잭션 경계로 실행된다.
-@NullMarked
 public class MessageListener extends ListenerAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(MessageListener.class);
@@ -136,16 +134,14 @@ public class MessageListener extends ListenerAdapter {
 
         event.getChannel()
                 .sendMessage(data)
-                .onErrorMap(throwable -> {
-                    log.atError()
-                            .setCause(throwable)
-                            .addKeyValue("after", after)
-                            .addKeyValue("authorName", authorName)
-                            .addKeyValue("avatarUrl", avatarUrl)
-                            .log("Error when send message");
-                    return null;
-                })
-                .queue();
+                .queue(
+                        ignored -> {},
+                        throwable -> log.atError()
+                                .setCause(throwable)
+                                .addKeyValue("after", after)
+                                .addKeyValue("authorName", authorName)
+                                .addKeyValue("avatarUrl", avatarUrl)
+                                .log("Error when send message"));
     }
 
     private void editEmbed(String authorName, String before, String after, MessageReceivedEvent event)
@@ -177,15 +173,13 @@ public class MessageListener extends ListenerAdapter {
         MessageEditData data = new MessageEditBuilder().setEmbeds(embed).build();
 
         message.editMessage(data)
-                .onErrorMap(throwable -> {
-                    log.atError()
-                            .setCause(throwable)
-                            .addKeyValue("after", after)
-                            .addKeyValue("authorName", authorName)
-                            .log("Error when send message");
-                    return null;
-                })
-                .queue();
+                .queue(
+                        ignored -> {},
+                        throwable -> log.atError()
+                                .setCause(throwable)
+                                .addKeyValue("after", after)
+                                .addKeyValue("authorName", authorName)
+                                .log("Error when send message"));
     }
 
     private String getNickNameOrUserName(MessageReceivedEvent event) {
