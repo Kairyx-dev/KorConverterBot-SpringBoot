@@ -8,4 +8,7 @@
 ///
 /// ## 명명 규약
 /// - `{Subject}Result` 또는 `{Verb}{Subject}Result` (예: [IgnoreUserResult])
+@NullMarked
 package org.specter.converter.application.dto.result;
+
+import org.jspecify.annotations.NullMarked;

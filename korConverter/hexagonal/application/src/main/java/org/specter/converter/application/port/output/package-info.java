@@ -15,4 +15,7 @@
 /// ## 명명 규약
 /// - Aggregate 출력 포트: `Load{Subject}Port`, `Save{Subject}Port`, `{Subject}QueryPort`
 /// - 단방향 감사 포트: `Record{Subject}Port`
+@NullMarked
 package org.specter.converter.application.port.output;
+
+import org.jspecify.annotations.NullMarked;

@@ -10,7 +10,8 @@
 /// - Query Application Service는 CQRS Level 1 원칙에 따라 Aggregate를 거치지 않고 `*QueryPort`에 직접 위임한다.
 ///
 /// ## 금지 규약
-/// - **프레임워크 어노테이션 금지**: `@Service`, `@Component`, `@Transactional`, JSpecify, Lombok 등을 사용하지 않는다.
+/// - **프레임워크 어노테이션 금지**: `@Service`, `@Component`, `@Transactional`, Lombok 등을 사용하지 않는다
+///   (`ADR-0005`에 따라 컴파일 전용 `org.jspecify`만 예외 허용).
 ///   빈 조립과 트랜잭션(`TransactionTemplate`)·관측(`Observation`) 경계는 `configuration` 모듈의 동적 프록시가 부여한다.
 /// - **이벤트 직접 발행 금지**: Application Service는 `ApplicationEventPublisher`를 주입받지 않으며,
 ///   도메인 이벤트 수거 및 동기 발행은 `Save*Port` 어댑터가 동일 물리 트랜잭션 내에서 담당한다.
@@ -18,4 +19,7 @@
 ///
 /// ## 명명 규약
 /// - `{Verb}{Subject}Service` (예: [AddIgnoreUserService], [RemoveIgnoreUserService], [CheckIgnoreUserService])
+@NullMarked
 package org.specter.converter.application.service;
+
+import org.jspecify.annotations.NullMarked;

@@ -8,9 +8,12 @@
 ///   편집·전송 등 플랫폼 종속 로직은 이 어댑터 내부에만 격리한다.
 /// - **트랜잭션 시작 금지**: 리스너 내부에서 트랜잭션을 직접 열지 않으며, 트랜잭션 경계는 주입받은
 ///   UseCase 프록시에 위임한다.
-/// - **Null 안전성**: JSpecify(`@NullMarked`·`@Nullable`) 어노테이션은 Adapter·Configuration 계층에서만 사용한다.
+/// - **Null 안전성**: `ADR-0005`에 따라 패키지 단위 JSpecify `@NullMarked`와 NullAway 빌드 게이트로 정적 null 안전성을 강제한다.
 ///
 /// ## 명명 규약
 /// - JDA 이벤트 유형에 맞춰 `{EventCategory}Listener`로 명명하며(예: [CommandListener], [MessageListener]),
 ///   금지 접미사(`*Handler`, `*Processor`, `*Manager`, `*Helper`, `*Util`)를 사용하지 않는다.
+@NullMarked
 package org.specter.converter.adapter.bot.listener;
+
+import org.jspecify.annotations.NullMarked;

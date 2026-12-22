@@ -21,4 +21,7 @@
 /// - Aggregate 영속 어댑터: `{Subject}PersistenceAdapter` (예: [IgnoreUserPersistenceAdapter])
 /// - CQRS 조회 어댑터: `{Subject}QueryAdapter` (예: [IgnoreUserQueryAdapter])
 /// - 단방향 감사 기록 어댑터: `{Subject}RecordAdapter` (예: [MessageLogRecordAdapter])
+@NullMarked
 package org.specter.converter.adapter.persistence.port;
+
+import org.jspecify.annotations.NullMarked;

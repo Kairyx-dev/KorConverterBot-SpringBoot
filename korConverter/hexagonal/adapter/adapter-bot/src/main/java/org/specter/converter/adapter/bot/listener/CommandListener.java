@@ -4,7 +4,6 @@ import java.util.Objects;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.commands.OptionMapping;
-import org.jspecify.annotations.NullMarked;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.specter.converter.adapter.bot.entity.BotCommand;
@@ -24,7 +23,6 @@ import org.springframework.boot.info.BuildProperties;
 ///   JDA 플랫폼 세부를 어댑터 내부에 가두고, Application 계층에는 원시 타입 Command DTO([AddIgnoreUserCommand],
 ///   [RemoveIgnoreUserCommand])만 전달한다.
 /// - **트랜잭션 비개입**: 리스너는 트랜잭션을 직접 시작하지 않으며 각 UseCase 프록시의 트랜잭션 경계를 따른다.
-@NullMarked
 public class CommandListener extends ListenerAdapter {
 
     private static final Logger log = LoggerFactory.getLogger(CommandListener.class);

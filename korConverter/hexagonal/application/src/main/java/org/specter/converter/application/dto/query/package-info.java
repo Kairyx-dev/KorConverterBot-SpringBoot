@@ -9,4 +9,7 @@
 ///
 /// ## 명명 규약
 /// - `{Verb}{Subject}Query` (예: [CheckIgnoreUserQuery])
+@NullMarked
 package org.specter.converter.application.dto.query;
+
+import org.jspecify.annotations.NullMarked;

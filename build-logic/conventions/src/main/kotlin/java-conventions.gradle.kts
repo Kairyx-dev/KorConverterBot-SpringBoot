@@ -19,9 +19,11 @@ dependencies {
     annotationProcessor(libs.projectlombok.lombok)
 
     // Static Analysis
+    compileOnly(libs.org.jspecify)
     errorprone(libs.com.google.errorprone.core)
     errorprone(libs.com.uber.nullaway)
 
+    testCompileOnly(libs.org.jspecify)
     testImplementation(libs.projectlombok.lombok)
     testAnnotationProcessor(libs.projectlombok.lombok)
 }
@@ -32,10 +34,20 @@ tasks.withType<Test>().configureEach {
 
 tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
-        // 알려진 하자 — 이 프로젝트의 패키지가 아니라 NullAway 자신의 패키지를 가리킨다.
-        // 무행위변경 계약에 따라 의도적으로 그대로 이관한다.
-        // ADR-0004 및 후속 이슈 #67 참조
-        option("NullAway:AnnotatedPackages", "com.uber")
+        option("NullAway:OnlyNullMarked", "true")
+        option("NullAway:JSpecifyMode", "true")
+    }
+}
+
+tasks.named<JavaCompile>("compileJava").configure {
+    options.errorprone {
+        error("NullAway")
+    }
+}
+
+tasks.named<JavaCompile>("compileTestJava").configure {
+    options.errorprone {
+        disable("NullAway")
     }
 }
 
