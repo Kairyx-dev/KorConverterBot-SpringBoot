@@ -29,8 +29,8 @@ import org.specter.converter.application.port.input.ConvertMessageUseCase;
 /// ## 헥사고날 경계 계약
 /// - **Input Port 전용 의존**: `:domain` 모델·서비스·예외와 `:adapter-persistence`에 일절 의존하지 않으며,
 ///   오직 `:application`의 [CheckIgnoreUserUseCase]·[ConvertMessageUseCase]와 원시 타입 DTO만 호출한다.
-/// - **Discord API 격리**: DM·봇 메시지 필터링, 원본 메시지 삭제, 직전 Embed 편집([UnEditableMessageException] 시
-///   신규 Embed 전송) 등 JDA 플랫폼 종속 처리는 이 리스너 내부에만 격리한다.
+/// - **Discord API 격리**: DM·봇 메시지 필터링, 직전 Embed 동기 편집([UnEditableMessageException] 시
+///   신규 Embed 동기 전송) 완료 후 원본 메시지 삭제 등 JDA 플랫폼 종속 처리는 이 리스너 내부에만 격리한다.
 /// - **트랜잭션 비개시**: 리스너 내부에서 트랜잭션을 시작하지 않으며, 각 UseCase 호출이
 ///   `configuration` 모듈에서 조립된 독립 관측·트랜잭션 경계로 실행된다.
 public class MessageListener extends ListenerAdapter {
@@ -115,11 +115,34 @@ public class MessageListener extends ListenerAdapter {
 
         log.atInfo().addKeyValue("before", before).addKeyValue("after", after).log("Parsing");
         try {
+            try {
+                editEmbed(authorName, before, after, event);
+            } catch (UnEditableMessageException e) {
+                log.atInfo().addKeyValue("cause.message", e.getMessage()).log("Can not edit past message");
+                sendEmbed(authorName, avatarUrl, before, after, event);
+            }
+        } catch (RuntimeException e) {
+            log.atError()
+                    .setCause(e)
+                    .addKeyValue("after", after)
+                    .addKeyValue("authorName", authorName)
+                    .addKeyValue("avatarUrl", avatarUrl)
+                    .log("Error when replacing message");
+            return;
+        }
+
+        deleteOriginal(event, after, authorName);
+    }
+
+    private void deleteOriginal(MessageReceivedEvent event, String after, String authorName) {
+        try {
             event.getMessage().delete().complete();
-            editEmbed(authorName, before, after, event);
-        } catch (UnEditableMessageException e) {
-            log.atInfo().addKeyValue("cause.message", e.getMessage()).log("Can not edit past message");
-            sendEmbed(authorName, avatarUrl, before, after, event);
+        } catch (RuntimeException e) {
+            log.atError()
+                    .setCause(e)
+                    .addKeyValue("after", after)
+                    .addKeyValue("authorName", authorName)
+                    .log("Error when deleting original message");
         }
     }
 
@@ -132,22 +155,17 @@ public class MessageListener extends ListenerAdapter {
                 .build();
         MessageCreateData data = new MessageCreateBuilder().setEmbeds(embed).build();
 
-        event.getChannel()
-                .sendMessage(data)
-                .queue(
-                        ignored -> {},
-                        throwable -> log.atError()
-                                .setCause(throwable)
-                                .addKeyValue("after", after)
-                                .addKeyValue("authorName", authorName)
-                                .addKeyValue("avatarUrl", avatarUrl)
-                                .log("Error when send message"));
+        event.getChannel().sendMessage(data).complete();
     }
 
     private void editEmbed(String authorName, String before, String after, MessageReceivedEvent event)
             throws UnEditableMessageException {
         MessageHistory history = event.getChannel().getHistory();
-        Message message = history.retrievePast(5).complete().getFirst();
+        long incomingMessageId = event.getMessage().getIdLong();
+        Message message = history.retrievePast(5).complete().stream()
+                .filter(past -> past.getIdLong() != incomingMessageId)
+                .findFirst()
+                .orElseThrow(UnEditableMessageException::noPastMessage);
 
         boolean isMyBot =
                 event.getJDA().getSelfUser().getId().equals(message.getAuthor().getId());
@@ -172,14 +190,7 @@ public class MessageListener extends ListenerAdapter {
                 new EmbedBuilder(existEmbed).addField(before, after, false).build();
         MessageEditData data = new MessageEditBuilder().setEmbeds(embed).build();
 
-        message.editMessage(data)
-                .queue(
-                        ignored -> {},
-                        throwable -> log.atError()
-                                .setCause(throwable)
-                                .addKeyValue("after", after)
-                                .addKeyValue("authorName", authorName)
-                                .log("Error when send message"));
+        message.editMessage(data).complete();
     }
 
     private String getNickNameOrUserName(MessageReceivedEvent event) {

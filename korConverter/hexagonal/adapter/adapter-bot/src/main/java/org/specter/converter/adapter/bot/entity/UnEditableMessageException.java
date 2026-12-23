@@ -34,4 +34,11 @@ public class UnEditableMessageException extends Exception {
     public static UnEditableMessageException notMyBot() {
         return new UnEditableMessageException("This is not my message");
     }
+
+    /// 채널에 현재 메시지를 제외하고 편집할 직전 메시지가 없을 때의 예외를 생성한다.
+    ///
+    /// @return 직전 메시지 부재 사유의 [UnEditableMessageException]
+    public static UnEditableMessageException noPastMessage() {
+        return new UnEditableMessageException("No Past Message");
+    }
 }
