@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.bind.validation.BindValidatio
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
+/// [BotProperties]의 `bot.token` 필수 바인딩 및 공백 차단 검증 계약을 확인하는 테스트.
 class BotPropertiesTest {
 
     private final ApplicationContextRunner contextRunner =

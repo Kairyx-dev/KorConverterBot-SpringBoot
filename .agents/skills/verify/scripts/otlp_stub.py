@@ -41,24 +41,18 @@ TRACKED_HEADERS = (
 class OtlpStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._signals: dict[str, dict[str, Any]] = {}
-        self._other_requests: list[dict[str, Any]] = []
-        self.reset()
-
-    def reset(self) -> None:
-        with self._lock:
-            self._signals = {
-                sig: {
-                    "count": 0,
-                    "total_bytes": 0,
-                    "total_decompressed_bytes": 0,
-                    "gzip_valid_count": 0,
-                    "gzip_error_count": 0,
-                    "headers": {h: set() for h in TRACKED_HEADERS},
-                }
-                for sig in ("logs", "metrics", "traces")
+        self._signals: dict[str, dict[str, Any]] = {
+            sig: {
+                "count": 0,
+                "total_bytes": 0,
+                "total_decompressed_bytes": 0,
+                "gzip_valid_count": 0,
+                "gzip_error_count": 0,
+                "headers": {h: set() for h in TRACKED_HEADERS},
             }
-            self._other_requests = []
+            for sig in ("logs", "metrics", "traces")
+        }
+        self._other_requests: list[dict[str, Any]] = []
 
     def record_signal(
         self,
@@ -173,10 +167,6 @@ def make_handler(store: OtlpStore) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             raw_body = self._read_body()
-            if path == "/_reset":
-                store.reset()
-                self._send_json(200, {"reset": True})
-                return
             sig = SIGNAL_PATHS.get(path)
             if sig is not None:
                 norm_headers = {k.lower(): v for k, v in self.headers.items()}
