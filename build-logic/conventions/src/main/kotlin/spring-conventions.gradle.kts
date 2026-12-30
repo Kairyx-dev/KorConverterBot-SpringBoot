@@ -1,4 +1,5 @@
 import org.springframework.boot.gradle.tasks.bundling.BootJar
+import org.springframework.boot.gradle.tasks.run.BootRun
 
 plugins {
     java
@@ -22,5 +23,9 @@ dependencies {
 }
 
 tasks.withType<BootJar>().configureEach {
+    enabled = false
+}
+
+tasks.withType<BootRun>().configureEach {
     enabled = false
 }

@@ -1,5 +1,6 @@
 import com.google.cloud.tools.jib.gradle.JibTask
 import org.springframework.boot.gradle.tasks.bundling.BootJar
+import org.springframework.boot.gradle.tasks.run.BootRun
 
 plugins {
     java
@@ -8,14 +9,20 @@ plugins {
     // spring-conventions 가 이미 적용했더라도 여기서 빼면
     // Unresolved reference 'springBoot' 로 컴파일이 실패한다. 적용 자체는 멱등이다.
     // 중복으로 보인다는 이유로 제거하지 말 것 — ADR-0004 참조
-    // 이 묶음은 spring-conventions 뒤에 선언해야 한다 — BootJar.enabled 가 spring(false) → boot(true)
-    // configureEach 순서로 결정되며, 순서가 바뀌면 bootJar 가 조용히 SKIPPED 된다.
+    // 이 묶음은 spring-conventions 뒤에 선언해야 한다 — BootJar/BootRun.enabled 가 spring(false) → boot(true)
+    // configureEach 순서로 결정되며, 순서가 바뀌면 bootJar/bootRun 이 조용히 SKIPPED 된다.
     alias(libs.plugins.springframework.boot)
     alias(libs.plugins.com.google.cloud.tools.jib)
 }
 
 tasks.withType<BootJar>().configureEach {
     enabled = true
+}
+
+val rootProjectDir = rootProject.projectDir
+tasks.withType<BootRun>().configureEach {
+    enabled = true
+    workingDir = rootProjectDir
 }
 
 // Jib 3.5.5 태스크(BuildTarTask, BuildImageTask, BuildDockerTask)는 직렬화 시 DefaultProject를
@@ -43,10 +50,7 @@ jib {
 
     container {
         creationTime.set("USE_CURRENT_TIMESTAMP")
-        jvmFlags = listOf(
-            "-Dspring.config.location=file:./cfg/application.yml",
-            "-Dlogging.config=file:./cfg/logback-spring.xml"
-        )
+        ports = listOf("8081")
         workingDirectory = "/app"
     }
 }
