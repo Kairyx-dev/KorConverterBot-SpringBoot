@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  <springProperty scope="local" name="CONSOLE_ENABLED" source="bot.logging.console.enabled" defaultValue="true"/>
+  <springProperty scope="local" name="FILE_ENABLED" source="bot.logging.file.enabled" defaultValue="false"/>
+  <springProperty scope="local" name="FILE_DIR" source="bot.logging.file.dir" defaultValue="log"/>
+  <springProperty scope="local" name="FILE_MAX_FILE_SIZE" source="bot.logging.file.max-file-size" defaultValue="50MB"/>
+  <springProperty scope="local" name="FILE_TOTAL_SIZE_CAP" source="bot.logging.file.total-size-cap" defaultValue="1GB"/>
+  <springProperty scope="local" name="FILE_MAX_HISTORY" source="bot.logging.file.max-history" defaultValue="30"/>
+  <springProperty scope="local" name="OTLP_ENABLED" source="bot.otlp.enabled" defaultValue="false"/>
+
+  <root level="INFO"/>
+
+  <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+    <key>CONSOLE_ENABLED</key>
+    <value>true</value>
+  </condition>
+  <if>
+    <then>
+      <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+          <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %highlight(%-5level) --- %replace([%X{traceId:-},%X{spanId:-}] ){'\[,\] ',''}[%20.20t] %cyan(%-30.30logger{25}) : %msg %kvp{NONE}%n</pattern>
+        </encoder>
+      </appender>
+      <root>
+        <appender-ref ref="console"/>
+      </root>
+    </then>
+  </if>
+
+  <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+    <key>FILE_ENABLED</key>
+    <value>true</value>
+  </condition>
+  <if>
+    <then>
+      <appender name="file" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <encoder>
+          <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level --- %replace([%X{traceId:-},%X{spanId:-}] ){'\[,\] ',''}[%20.20t] %-30.30logger{25} : %msg %kvp{NONE}%n%ex{full}</pattern>
+          <charset>UTF-8</charset>
+        </encoder>
+        <file>${FILE_DIR}/kor-bot.log</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+          <fileNamePattern>${FILE_DIR}/kor-bot.%d{yyyy-MM-dd}.%i.gz</fileNamePattern>
+          <cleanHistoryOnStart>false</cleanHistoryOnStart>
+          <maxFileSize>${FILE_MAX_FILE_SIZE}</maxFileSize>
+          <totalSizeCap>${FILE_TOTAL_SIZE_CAP}</totalSizeCap>
+          <maxHistory>${FILE_MAX_HISTORY}</maxHistory>
+        </rollingPolicy>
+      </appender>
+      <root>
+        <appender-ref ref="file"/>
+      </root>
+    </then>
+  </if>
+
+  <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+    <key>OTLP_ENABLED</key>
+    <value>true</value>
+  </condition>
+  <if>
+    <then>
+      <appender name="otel" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+        <mdcAttributesIncluded>*</mdcAttributesIncluded>
+        <keyValuePairAttributesIncluded>*</keyValuePairAttributesIncluded>
+        <captureExperimentalAttributes>true</captureExperimentalAttributes>
+        <captureMarkerAttribute>true</captureMarkerAttribute>
+      </appender>
+      <root>
+        <appender-ref ref="otel"/>
+      </root>
+    </then>
+  </if>
+</configuration>
