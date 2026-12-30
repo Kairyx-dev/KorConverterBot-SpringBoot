@@ -10,9 +10,12 @@ import io.opentelemetry.sdk.logs.export.LogRecordExporter;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.logging.DeferredLogs;
 import org.springframework.boot.micrometer.metrics.autoconfigure.export.otlp.OtlpMetricsExportAutoConfiguration;
 import org.springframework.boot.micrometer.tracing.opentelemetry.autoconfigure.otlp.OtlpTracingAutoConfiguration;
+import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetryEnvironmentVariableEnvironmentPostProcessor;
 import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration;
 import org.springframework.boot.opentelemetry.autoconfigure.logging.otlp.OtlpLoggingAutoConfiguration;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
@@ -109,6 +112,104 @@ class EmbeddedConfigBridgeTest {
                     assertThat(context).doesNotHaveBean("otlpMeterRegistry");
                     assertThat(context).doesNotHaveBean(SpanExporter.class);
                     assertThat(context).doesNotHaveBean(LogRecordExporter.class);
+                });
+    }
+
+    @Test
+    @DisplayName("OpenObserve OTLP/HTTP Protobuf·gzip·헤더·샘플링 브리지와 기본값이 정상 바인딩된다")
+    void bridgesOpenObserveOtlpAndTracingProperties() {
+        contextRunner
+                .withBean(Clock.class, () -> Clock.SYSTEM)
+                .withConfiguration(AutoConfigurations.of(
+                        OpenTelemetrySdkAutoConfiguration.class,
+                        OtlpMetricsExportAutoConfiguration.class,
+                        OtlpTracingAutoConfiguration.class,
+                        OtlpLoggingAutoConfiguration.class))
+                .withPropertyValues(
+                        "bot.otlp.enabled=true",
+                        "bot.otlp.endpoint=http://openobserve:5080/api/default",
+                        "bot.otlp.auth-header=Basic dXNlcjpwYXNz")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var env = context.getEnvironment();
+                    assertThat(env.getProperty("management.opentelemetry.otlp.endpoint"))
+                            .isEqualTo("http://openobserve:5080/api/default");
+                    assertThat(env.getProperty("management.opentelemetry.otlp.compression"))
+                            .isEqualTo("gzip");
+                    assertThat(env.getProperty("management.opentelemetry.otlp.headers.Authorization"))
+                            .isEqualTo("Basic dXNlcjpwYXNz");
+                    assertThat(env.getProperty("management.opentelemetry.tracing.export.otlp.headers.stream-name"))
+                            .isEqualTo("kor-converter-bot");
+                    assertThat(env.getProperty("management.opentelemetry.logging.export.otlp.headers.stream-name"))
+                            .isEqualTo("kor-converter-bot");
+                    assertThat(env.getProperty("management.otlp.metrics.export.headers.stream-name"))
+                            .isNull();
+                    assertThat(env.getProperty("management.tracing.sampling.probability"))
+                            .isEqualTo("1.0");
+                    assertThat(env.getProperty("management.opentelemetry.map-environment-variables", Boolean.class))
+                            .isFalse();
+
+                    assertThat(context).hasBean("otlpMeterRegistry");
+                    assertThat(context).hasSingleBean(SpanExporter.class);
+                    assertThat(context).hasSingleBean(LogRecordExporter.class);
+                });
+    }
+
+    @Test
+    @DisplayName("bot.otlp.stream-name과 bot.tracing.sampling-probability 커스텀 값이 브리지에 반영된다")
+    void overridesStreamNameAndSamplingProbability() {
+        contextRunner
+                .withPropertyValues("bot.otlp.stream-name=custom-bot-stream", "bot.tracing.sampling-probability=0.25")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var env = context.getEnvironment();
+                    assertThat(env.getProperty("management.opentelemetry.tracing.export.otlp.headers.stream-name"))
+                            .isEqualTo("custom-bot-stream");
+                    assertThat(env.getProperty("management.opentelemetry.logging.export.otlp.headers.stream-name"))
+                            .isEqualTo("custom-bot-stream");
+                    assertThat(env.getProperty("management.tracing.sampling.probability"))
+                            .isEqualTo("0.25");
+                });
+    }
+
+    @Test
+    @DisplayName("bot.otlp.enabled=true 상태에서 bot.otlp.endpoint가 누락되면 기동 시점에 fail-fast한다")
+    void failsFastWhenOtlpEnabledWithoutEndpoint() {
+        contextRunner
+                .withBean(Clock.class, () -> Clock.SYSTEM)
+                .withConfiguration(AutoConfigurations.of(
+                        OpenTelemetrySdkAutoConfiguration.class,
+                        OtlpMetricsExportAutoConfiguration.class,
+                        OtlpTracingAutoConfiguration.class,
+                        OtlpLoggingAutoConfiguration.class))
+                .withPropertyValues("bot.otlp.enabled=true")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+                });
+    }
+
+    @Test
+    @DisplayName("management.opentelemetry.map-environment-variables=false로 OTEL_* 환경변수 매핑이 무시된다")
+    void ignoresOtelEnvironmentVariablesWhenMappingDisabled() {
+        contextRunner
+                .withPropertyValues(
+                        "bot.otlp.endpoint=http://openobserve:5080/api/default",
+                        "OTEL_EXPORTER_OTLP_ENDPOINT=http://rogue-otel:4318")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var env = context.getEnvironment();
+                    assertThat(env.getProperty("management.opentelemetry.map-environment-variables", Boolean.class))
+                            .isFalse();
+
+                    var postProcessor =
+                            new OpenTelemetryEnvironmentVariableEnvironmentPostProcessor(new DeferredLogs());
+                    postProcessor.postProcessEnvironment(env, new SpringApplication());
+
+                    assertThat(env.getPropertySources().contains("openTelemetryEnvironmentVariables"))
+                            .isFalse();
+                    assertThat(env.getProperty("management.opentelemetry.otlp.endpoint"))
+                            .isEqualTo("http://openobserve:5080/api/default");
                 });
     }
 }
