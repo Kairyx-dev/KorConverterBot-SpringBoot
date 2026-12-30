@@ -21,10 +21,19 @@ import org.springframework.boot.opentelemetry.autoconfigure.logging.otlp.OtlpLog
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+/// `:boot` 내장 `application.yml`의 `bot.*` 프로퍼티 브리지, 기본값 노출 및 OTLP 조건부 자동 설정 계약을 검증하는 테스트.
 class EmbeddedConfigBridgeTest {
 
     private final ApplicationContextRunner contextRunner =
             new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer());
+
+    private final ApplicationContextRunner otlpContextRunner = contextRunner
+            .withBean(Clock.class, () -> Clock.SYSTEM)
+            .withConfiguration(AutoConfigurations.of(
+                    OpenTelemetrySdkAutoConfiguration.class,
+                    OtlpMetricsExportAutoConfiguration.class,
+                    OtlpTracingAutoConfiguration.class,
+                    OtlpLoggingAutoConfiguration.class));
 
     @Test
     @DisplayName("bot.datasource.* 프로퍼티가 spring.datasource.*로 브리지된다")
@@ -90,41 +99,27 @@ class EmbeddedConfigBridgeTest {
     @Test
     @DisplayName("기본 bot.otlp.enabled=false로 3종 OTLP 익스포터가 비활성화되고 localhost:4318 폴백이 차단된다")
     void disablesAllThreeOtlpExportersByDefault() {
-        contextRunner
-                .withBean(Clock.class, () -> Clock.SYSTEM)
-                .withConfiguration(AutoConfigurations.of(
-                        OpenTelemetrySdkAutoConfiguration.class,
-                        OtlpMetricsExportAutoConfiguration.class,
-                        OtlpTracingAutoConfiguration.class,
-                        OtlpLoggingAutoConfiguration.class))
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    var env = context.getEnvironment();
-                    assertThat(env.getProperty("management.otlp.metrics.export.enabled", Boolean.class))
-                            .isFalse();
-                    assertThat(env.getProperty("management.tracing.export.otlp.enabled", Boolean.class))
-                            .isFalse();
-                    assertThat(env.getProperty("management.logging.export.otlp.enabled", Boolean.class))
-                            .isFalse();
+        otlpContextRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+            var env = context.getEnvironment();
+            assertThat(env.getProperty("management.otlp.metrics.export.enabled", Boolean.class))
+                    .isFalse();
+            assertThat(env.getProperty("management.tracing.export.otlp.enabled", Boolean.class))
+                    .isFalse();
+            assertThat(env.getProperty("management.logging.export.otlp.enabled", Boolean.class))
+                    .isFalse();
 
-                    assertThat(context).hasSingleBean(OpenTelemetry.class);
-                    assertThat(context).doesNotHaveBean(MeterRegistry.class);
-                    assertThat(context).doesNotHaveBean("otlpMeterRegistry");
-                    assertThat(context).doesNotHaveBean(SpanExporter.class);
-                    assertThat(context).doesNotHaveBean(LogRecordExporter.class);
-                });
+            assertThat(context).hasSingleBean(OpenTelemetry.class);
+            assertThat(context).doesNotHaveBean(MeterRegistry.class);
+            assertThat(context).doesNotHaveBean(SpanExporter.class);
+            assertThat(context).doesNotHaveBean(LogRecordExporter.class);
+        });
     }
 
     @Test
     @DisplayName("OpenObserve OTLP/HTTP Protobuf·gzip·헤더·샘플링 브리지와 기본값이 정상 바인딩된다")
     void bridgesOpenObserveOtlpAndTracingProperties() {
-        contextRunner
-                .withBean(Clock.class, () -> Clock.SYSTEM)
-                .withConfiguration(AutoConfigurations.of(
-                        OpenTelemetrySdkAutoConfiguration.class,
-                        OtlpMetricsExportAutoConfiguration.class,
-                        OtlpTracingAutoConfiguration.class,
-                        OtlpLoggingAutoConfiguration.class))
+        otlpContextRunner
                 .withPropertyValues(
                         "bot.otlp.enabled=true",
                         "bot.otlp.endpoint=http://openobserve:5080/api/default",
@@ -149,7 +144,7 @@ class EmbeddedConfigBridgeTest {
                     assertThat(env.getProperty("management.opentelemetry.map-environment-variables", Boolean.class))
                             .isFalse();
 
-                    assertThat(context).hasBean("otlpMeterRegistry");
+                    assertThat(context).hasSingleBean(MeterRegistry.class);
                     assertThat(context).hasSingleBean(SpanExporter.class);
                     assertThat(context).hasSingleBean(LogRecordExporter.class);
                 });
@@ -175,18 +170,10 @@ class EmbeddedConfigBridgeTest {
     @Test
     @DisplayName("bot.otlp.enabled=true 상태에서 bot.otlp.endpoint가 누락되면 기동 시점에 fail-fast한다")
     void failsFastWhenOtlpEnabledWithoutEndpoint() {
-        contextRunner
-                .withBean(Clock.class, () -> Clock.SYSTEM)
-                .withConfiguration(AutoConfigurations.of(
-                        OpenTelemetrySdkAutoConfiguration.class,
-                        OtlpMetricsExportAutoConfiguration.class,
-                        OtlpTracingAutoConfiguration.class,
-                        OtlpLoggingAutoConfiguration.class))
-                .withPropertyValues("bot.otlp.enabled=true")
-                .run(context -> {
-                    assertThat(context).hasFailed();
-                    assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
-                });
+        otlpContextRunner.withPropertyValues("bot.otlp.enabled=true").run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        });
     }
 
     @Test

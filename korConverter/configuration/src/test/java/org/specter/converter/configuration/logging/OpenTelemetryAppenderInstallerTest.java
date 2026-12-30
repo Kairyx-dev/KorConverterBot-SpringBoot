@@ -72,7 +72,7 @@ class OpenTelemetryAppenderInstallerTest {
                 .withPropertyValues("management.opentelemetry.enabled=false")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(context).hasBean("disabledOpenTelemetrySdk");
+                    assertThat(context).hasSingleBean(OpenTelemetry.class);
                     assertThat(context).hasBean("openTelemetryAppenderInstaller");
                 });
     }
