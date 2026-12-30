@@ -5,7 +5,7 @@ This directory is the maintained source for verifying the user-facing and operat
 ## Baseline preconditions
 
 - Launch an isolated verification stack with `.agents/skills/verify/scripts/control-kor-bot launch --run-id "$KOR_VERIFY_RUN_ID"`.
-- Run `.agents/skills/verify/scripts/control-kor-bot doctor --run-id "$KOR_VERIFY_RUN_ID"` and require `"healthy": true` (Java 25 `bootJar` matching disk SHA-256, Postgres 17 running, Flyway `005` applied, Actuator `UP` and version match, Discord Gateway `READY` with `eco`, `ignore`, `unignore`, `version` registered).
+- Run `.agents/skills/verify/scripts/control-kor-bot doctor --run-id "$KOR_VERIFY_RUN_ID"` and require `"healthy": true` (Java 25 `bootJar` matching disk SHA-256, Postgres 17 running, Flyway `005` applied, Actuator `UP` and version match, Discord Gateway `READY` with `eco`, `ignore`, `unignore`, `version` registered, no `log/` dir created, zero OTLP/`4318` errors, and `/actuator/prometheus` returning `404`).
 - Seeded Discord guild is `Verify Guild` (`100000000000000001`) with channels `general` (`200000000000000001`) and `secondary` (`200000000000000002`), each pre-seeded with one non-embed welcome message (`Welcome to #general`, `Welcome to #secondary`).
 - Default simulated user is `alice` (`user_id=300000000000000001`, `global_name="Alice"`, guild `nickname="AliceNick"`).
 - Baseline PostgreSQL tables `ignore_user` and `message_log` are empty.
@@ -45,4 +45,4 @@ Keep internal implementation details out of the map. Name only user paths, stabl
 - [Message conversion](./message-conversion.md) covers QWERTY-to-Korean conversion in guild channels, pink embed creation, consecutive same-author embed appending, non-convertible/bot/DM filtering, and `message_log` audit recording.
 - [Ignore user commands](./ignore-user-commands.md) covers `/ignore` and `/unignore`, duplicate/not-found ephemeral errors, channel scoping, nickname fallback, and conversion suppression while ignored.
 - [Utility slash commands](./utility-commands.md) covers `/version`, `/eco` (with and without `content`), and unknown slash command responses.
-- [Actuator observability](./actuator-observability.md) covers `/actuator/health`, `/actuator/info`, and Micrometer `converter.*` metrics recorded on the management port.
+- [Actuator observability](./actuator-observability.md) covers `/actuator/health`, `/actuator/info`, `/actuator/prometheus` removal (`404`), Micrometer `converter.*` metrics recorded on the management port, and optional `--with-otlp` 3-signal OTLP/HTTP Protobuf+`gzip` export verification via `otlp-summary`.
