@@ -75,7 +75,7 @@ jooq-codegen = { group = "org.jooq", name = "jooq-codegen", version.ref = "jooq"
 flyway-core = { group = "org.flywaydb", name = "flyway-core", version.ref = "flyway" }
 flyway-postgresql = { group = "org.flywaydb", name = "flyway-database-postgresql", version.ref = "flyway" }
 
-# OpenTelemetry Logback appender (bridges Logback log events to OTel LogRecord → OTLP → Loki)
+# OpenTelemetry Logback appender (bridges Logback log events to OTel LogRecord → OTLP → OpenObserve)
 opentelemetry-logback-appender = { group = "io.opentelemetry.instrumentation", name = "opentelemetry-logback-appender-1.0", version.ref = "opentelemetry-instrumentation" }
 
 # Testcontainers
