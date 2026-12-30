@@ -32,11 +32,11 @@ Discord 영타→한글 변환 봇(단일 Bounded Context). 이 파일은 루트
 ./gradlew spotlessApply                  # palantir-java-format 자동 적용 (ADR-0003)
 ./gradlew spotlessCheck checkstyleMain   # 포맷·스타일 빠른 검사
 ./gradlew jooqCodegen                    # 최초 클론 후 IDE 심볼 동기화 (ADR-0002)
-./gradlew :boot:bootRun --args="--spring.config.location=file:../../runtime/cfg/application.yml"  # 로컬 실행 (아래 환경 변수 필요)
+./gradlew :boot:bootRun                  # 로컬 실행 (루트 config/application.yml 또는 BOT_* 환경 변수)
 ```
 
-- **로컬 실행 참고**: `spring-conventions`가 라이브러리 모듈에도 `bootRun` 태스크를 등록하고 `runtime/cfg/application.yml`은 `:boot` 클래스패스 외부에 있으므로(작업 디렉터리 `korConverter/boot` 기준 `../../runtime/cfg/application.yml`), 위처럼 `:boot:bootRun`과 외부 설정 파일 경로를 함께 지정해야 아래 6개 환경 변수가 바인딩된다.
-- **로컬 실행 환경 변수**: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER_NAME`, `DB_PASSWORD`, `DISCORD_BOT_TOKEN`.
+- **로컬 실행 참고**: `spring-conventions`는 라이브러리 모듈의 `BootRun` 태스크를 비활성화(`enabled = false`)하고, `boot-conventions`가 `:boot:bootRun`만 활성화하며 `workingDir`을 레포 루트로 고정한다(`:boot:test` 작업 디렉터리는 모듈 기본값 유지). `:boot` 클래스패스에 `application.yml`·`logback-spring.xml`이 기본 내장되어 있으므로 별도 `--spring.config.location` 인자 없이 레포 루트 `./config/application.yml`(Git 무시)이나 환경 변수만으로 실행할 수 있다.
+- **로컬 실행 환경 변수**: 필수 `BOT_TOKEN`, `BOT_DATASOURCE_URL`, `BOT_DATASOURCE_USERNAME`, `BOT_DATASOURCE_PASSWORD` / 선택 `BOT_OTLP_*`, `BOT_TRACING_SAMPLING_PROBABILITY`, `BOT_LOGGING_*` (`ADR-0006`, `ADR-0007` 참조).
 
 ## 작업 흐름
 

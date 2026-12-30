@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: kor-converter-bot
+  datasource:
+    url: ${bot.datasource.url}
+    username: ${bot.datasource.username}
+    password: ${bot.datasource.password}
+  flyway:
+    baseline-on-migrate: true
+    baseline-version: 2
+    baseline-description: "legacy JPA schema snapshot"
+
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+  opentelemetry:
+    map-environment-variables: false
+    otlp:
+      endpoint: ${bot.otlp.endpoint:}
+      compression: gzip
+      headers:
+        Authorization: ${bot.otlp.auth-header:}
+    tracing:
+      export:
+        otlp:
+          headers:
+            stream-name: ${bot.otlp.stream-name:kor-converter-bot}
+    logging:
+      export:
+        otlp:
+          headers:
+            stream-name: ${bot.otlp.stream-name:kor-converter-bot}
+  otlp:
+    metrics:
+      export:
+        enabled: ${bot.otlp.enabled:false}
+        headers:
+          Authorization: ${bot.otlp.auth-header:}
+  tracing:
+    sampling:
+      probability: ${bot.tracing.sampling-probability:1.0}
+    export:
+      otlp:
+        enabled: ${bot.otlp.enabled:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${bot.otlp.enabled:false}

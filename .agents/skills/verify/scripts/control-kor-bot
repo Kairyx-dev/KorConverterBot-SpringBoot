@@ -33,6 +33,12 @@ CHANNEL_ALIASES = {
 }
 EXPECTED_COMMANDS = ["eco", "ignore", "unignore", "version"]
 EXPECTED_FLYWAY_VERSION = "005"
+OTLP_DEFAULT_AUTH_HEADER = "Basic dmVyaWZ5OnZlcmlmeQ=="
+OTLP_DEFAULT_STREAM_NAME = "kor-converter-bot"
+OTLP_ERROR_RE = re.compile(
+    r"(?::4318\b|(?:ERROR|WARN|Exception|Failed|Connection refused).*(?:otlp|opentelemetry)|(?:otlp|opentelemetry).*(?:ERROR|WARN|Exception|Failed|Connection refused))",
+    re.IGNORECASE,
+)
 
 
 def find_repo_root() -> Path:
@@ -354,6 +360,42 @@ def tail_file(path: Path, lines: int = 35) -> str:
     return "\n".join(content[-lines:])
 
 
+def start_http_helper(
+    run_id: str,
+    state: dict[str, Any],
+    *,
+    name: str,
+    state_key: str,
+    cmd: list[str],
+    ready_url: str,
+    timeout_s: float = 15.0,
+    poll_interval_s: float = 0.2,
+) -> int:
+    log_path = Path(state["logs"][state_key])
+    with log_path.open("wb") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    state["pids"][state_key] = proc.pid
+    save_state(run_id, state)
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not pid_alive(proc.pid):
+            raise RuntimeError(f"{name} exited early:\n{tail_file(log_path)}")
+        try:
+            code, _ = http_json("GET", ready_url, timeout=1.0)
+            if code == 200:
+                return proc.pid
+        except Exception:
+            pass
+        time.sleep(poll_interval_s)
+    raise RuntimeError(f"{name} failed to listen:\n{tail_file(log_path)}")
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     repo_root = find_repo_root()
     run_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -382,11 +424,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
     mgmt_port = pick_free_port()
     socks_port = pick_free_port()
     control_port = pick_free_port()
+    with_otlp = bool(args.with_otlp)
+    otlp_port = pick_free_port() if with_otlp else None
 
     db_name = "kor_converter_verify"
     db_user = "verify"
     db_pass = "verify"
     token = f"verify-token-{run_id}"
+    otlp_endpoint = f"http://127.0.0.1:{otlp_port}/api/default" if otlp_port else None
 
     sdir.mkdir(parents=True, exist_ok=True)
     cert_path, key_path, jks_path = generate_certs(sdir / "certs", keytool)
@@ -404,6 +449,16 @@ def cmd_launch(args: argparse.Namespace) -> int:
         "git_sha": git_sha,
         "java_bin": str(java25),
         "token": token,
+        "with_otlp": with_otlp,
+        "otlp": (
+            {
+                "endpoint": otlp_endpoint,
+                "auth_header": OTLP_DEFAULT_AUTH_HEADER,
+                "stream_name": OTLP_DEFAULT_STREAM_NAME,
+            }
+            if with_otlp
+            else None
+        ),
         "db": {
             "host": "127.0.0.1",
             "port": pg_port,
@@ -419,14 +474,17 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "management": mgmt_port,
             "socks": socks_port,
             "control": control_port,
+            **({"otlp_stub": otlp_port} if otlp_port else {}),
         },
         "pids": {
             "sim": None,
             "bot": None,
+            **({"otlp_stub": None} if with_otlp else {}),
         },
         "logs": {
             "sim": str(sdir / "discord-sim.log"),
             "bot": str(sdir / "bot.log"),
+            **({"otlp_stub": str(sdir / "otlp-stub.log")} if with_otlp else {}),
         },
     }
     save_state(run_id, state)
@@ -471,9 +529,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
     # 2. Start local Discord simulator
     sim_script = Path(__file__).resolve().parent / "discord_sim.py"
-    sim_log = open(state["logs"]["sim"], "wb")
-    sim_proc = subprocess.Popen(
-        [
+    start_http_helper(
+        run_id,
+        state,
+        name="discord_sim",
+        state_key="sim",
+        cmd=[
             sys.executable,
             str(sim_script),
             "--socks-port",
@@ -487,41 +548,42 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "--token",
             token,
         ],
-        stdout=sim_log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
+        ready_url=f"http://127.0.0.1:{control_port}/status",
+        timeout_s=15.0,
+        poll_interval_s=0.2,
     )
-    sim_log.close()
-    state["pids"]["sim"] = sim_proc.pid
-    save_state(run_id, state)
 
-    sim_deadline = time.monotonic() + 15.0
-    sim_ready = False
-    while time.monotonic() < sim_deadline:
-        if not pid_alive(sim_proc.pid):
-            raise RuntimeError(f"discord_sim exited early:\n{tail_file(Path(state['logs']['sim']))}")
-        try:
-            code, _ = http_json("GET", f"http://127.0.0.1:{control_port}/status", timeout=1.0)
-            if code == 200:
-                sim_ready = True
-                break
-        except Exception:
-            pass
-        time.sleep(0.2)
-    if not sim_ready:
-        raise RuntimeError(f"discord_sim failed to listen:\n{tail_file(Path(state['logs']['sim']))}")
+    # 2b. Optionally start lightweight local OTLP/HTTP receiver stub
+    if with_otlp and otlp_port is not None:
+        otlp_script = Path(__file__).resolve().parent / "otlp_stub.py"
+        start_http_helper(
+            run_id,
+            state,
+            name="otlp_stub",
+            state_key="otlp_stub",
+            cmd=[
+                sys.executable,
+                str(otlp_script),
+                "--port",
+                str(otlp_port),
+            ],
+            ready_url=f"http://127.0.0.1:{otlp_port}/health",
+            timeout_s=10.0,
+            poll_interval_s=0.15,
+        )
 
-    # 3. Start real Spring Boot bootJar
-    app_yml = repo_root / "runtime" / "cfg" / "application.yml"
-    bot_env = os.environ.copy()
+    # 3. Start real Spring Boot bootJar using embedded application.yml and logback-spring.xml
+    bot_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("BOT_", "OTEL_"))
+    }
     bot_env.update(
         {
-            "DB_HOST": "127.0.0.1",
-            "DB_PORT": str(pg_port),
-            "DB_NAME": db_name,
-            "DB_USER_NAME": db_user,
-            "DB_PASSWORD": db_pass,
-            "DISCORD_BOT_TOKEN": token,
+            "BOT_DATASOURCE_URL": f"jdbc:postgresql://127.0.0.1:{pg_port}/{db_name}",
+            "BOT_DATASOURCE_USERNAME": db_user,
+            "BOT_DATASOURCE_PASSWORD": db_pass,
+            "BOT_TOKEN": token,
             "TZ": "Asia/Seoul",
         }
     )
@@ -535,13 +597,18 @@ def cmd_launch(args: argparse.Namespace) -> int:
         "-Djavax.net.ssl.trustStorePassword=changeit",
         "-jar",
         str(jar_path),
-        f"--spring.config.location=file:{app_yml}",
         f"--server.port={server_port}",
         f"--management.server.port={mgmt_port}",
-        "--management.otlp.metrics.export.enabled=false",
-        "--management.opentelemetry.tracing.export.otlp.enabled=false",
-        "--management.opentelemetry.logging.export.otlp.enabled=false",
     ]
+    if with_otlp and otlp_endpoint is not None:
+        bot_env.update(
+            {
+                "BOT_OTLP_ENABLED": "true",
+                "BOT_OTLP_ENDPOINT": otlp_endpoint,
+                "BOT_OTLP_AUTH_HEADER": OTLP_DEFAULT_AUTH_HEADER,
+            }
+        )
+        bot_cmd.append("--management.otlp.metrics.export.step=2s")
     bot_log = open(state["logs"]["bot"], "wb")
     bot_proc = subprocess.Popen(
         bot_cmd,
@@ -607,6 +674,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 "evidence_dir": str(evidence_dir),
                 "jar_version": jar_version,
                 "git_sha": git_sha,
+                "with_otlp": with_otlp,
                 "ports": state["ports"],
                 "pids": state["pids"],
                 "pg_container_id": container_id[:12],
@@ -644,6 +712,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     bot_pid = state["pids"]["bot"]
     record("sim_process", pid_alive(sim_pid) and pid_matches_cmdline(sim_pid, "discord_sim.py"), {"pid": sim_pid})
     record("bot_process", pid_alive(bot_pid) and pid_matches_cmdline(bot_pid, Path(state["jar_path"]).name), {"pid": bot_pid})
+    if state.get("with_otlp"):
+        otlp_pid = state["pids"].get("otlp_stub")
+        record("otlp_stub_process", pid_alive(otlp_pid) and pid_matches_cmdline(otlp_pid, "otlp_stub.py"), {"pid": otlp_pid})
 
     # Build freshness check
     jar_path = Path(state["jar_path"])
@@ -720,6 +791,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
     except Exception as exc:
         record("discord_gateway", False, str(exc))
+
+    # Embedded default contract checks
+    log_dir = Path(state["state_dir"]) / "log"
+    record("no_log_dir", not log_dir.exists(), {"log_dir": str(log_dir), "exists": log_dir.exists()})
+
+    bot_log_path = Path(state["logs"]["bot"])
+    otlp_error_lines: list[str] = []
+    if bot_log_path.exists():
+        for line in bot_log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if OTLP_ERROR_RE.search(line):
+                otlp_error_lines.append(line)
+    record(
+        "no_otlp_errors",
+        len(otlp_error_lines) == 0,
+        {"error_count": len(otlp_error_lines), "samples": otlp_error_lines[:5]},
+    )
+
+    try:
+        code, _ = http_json("GET", f"http://127.0.0.1:{mgmt_port}/actuator/prometheus", timeout=3.0)
+        record("prometheus_removed", code == 404, {"status_code": code})
+    except Exception as exc:
+        record("prometheus_removed", False, str(exc))
 
     result = {
         "healthy": ok,
@@ -884,6 +977,98 @@ def cmd_actuator(args: argparse.Namespace) -> int:
     return 0 if code == 200 else 1
 
 
+def evaluate_otlp_summary(
+    summary: dict[str, Any],
+    expected_auth_header: str,
+    expected_stream_name: str,
+) -> tuple[bool, dict[str, Any]]:
+    signals = summary.get("signals", {})
+    checks: dict[str, Any] = {}
+    all_ok = True
+
+    for sig in ("logs", "metrics", "traces"):
+        entry = signals.get(sig, {})
+        count = int(entry.get("count", 0))
+        headers = entry.get("headers", {})
+        auth_vals = headers.get("authorization", [])
+        stream_vals = headers.get("stream-name", [])
+        encoding_vals = [v.lower() for v in headers.get("content-encoding", [])]
+        ctype_vals = [v.lower() for v in headers.get("content-type", [])]
+        gzip_valid_count = int(entry.get("gzip_valid_count", 0))
+        gzip_error_count = int(entry.get("gzip_error_count", 0))
+
+        expect_stream = sig in ("logs", "traces")
+        stream_ok = (stream_vals == [expected_stream_name]) if expect_stream else (len(stream_vals) == 0)
+
+        sig_checks = {
+            "received": count >= 1,
+            "authorization_ok": auth_vals == [expected_auth_header],
+            "stream_name_ok": stream_ok,
+            "gzip_ok": encoding_vals == ["gzip"] and gzip_valid_count == count and gzip_error_count == 0,
+            "protobuf_ok": bool(ctype_vals) and all(ct.startswith("application/x-protobuf") for ct in ctype_vals),
+        }
+        sig_ok = all(sig_checks.values())
+        checks[sig] = {"ok": sig_ok, "checks": sig_checks}
+        if not sig_ok:
+            all_ok = False
+
+    other_requests = summary.get("other_requests", [])
+    no_other_requests = len(other_requests) == 0
+    checks["other_requests"] = {"ok": no_other_requests, "count": len(other_requests)}
+    if not no_other_requests:
+        all_ok = False
+
+    return all_ok, checks
+
+
+def cmd_otlp_summary(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    if not state.get("with_otlp") or "otlp_stub" not in state.get("ports", {}):
+        raise RuntimeError(f"Run {run_id} was not launched with --with-otlp")
+
+    otlp_port = state["ports"]["otlp_stub"]
+    expected_auth = state["otlp"]["auth_header"]
+    expected_stream = state["otlp"]["stream_name"]
+
+    deadline = time.monotonic() + float(args.wait_seconds)
+    summary: dict[str, Any] = {}
+    code = 0
+    while True:
+        code, body = http_json("GET", f"http://127.0.0.1:{otlp_port}/_summary", timeout=5.0)
+        if code != 200 or not isinstance(body, dict):
+            raise RuntimeError(f"otlp_stub /_summary returned {code}: {body}")
+        summary = body
+        sigs = summary.get("signals", {})
+        if all(int(sigs.get(s, {}).get("count", 0)) >= 1 for s in ("logs", "metrics", "traces")):
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+
+    all_ok, checks = evaluate_otlp_summary(summary, expected_auth, expected_stream)
+    result: dict[str, Any] = {
+        "run_id": run_id,
+        "ok": all_ok,
+        "endpoint": state["otlp"]["endpoint"],
+        "expected": {
+            "authorization": expected_auth,
+            "stream_name_logs_traces": expected_stream,
+            "stream_name_metrics": None,
+            "content_encoding": "gzip",
+            "content_type": "application/x-protobuf",
+        },
+        "checks": checks,
+        "signals": summary.get("signals", {}),
+        "other_requests": summary.get("other_requests", []),
+    }
+    saved = write_evidence(state, args.save_evidence, result)
+    if saved:
+        result["evidence_file"] = saved
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0 if all_ok else 1
+
+
 def cmd_reset(args: argparse.Namespace) -> int:
     run_id = resolve_run_id(args.run_id)
     state = load_state(run_id)
@@ -908,6 +1093,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
     bot_status = stop_pid(state["pids"].get("bot"), Path(state["jar_path"]).name)
     sim_status = stop_pid(state["pids"].get("sim"), "discord_sim.py")
+    otlp_status = stop_pid(state["pids"].get("otlp_stub"), "otlp_stub.py")
 
     cid = state["db"].get("container_id")
     pg_status = "not-started"
@@ -932,6 +1118,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         "run_id": run_id,
         "bot": bot_status,
         "sim": sim_status,
+        "otlp_stub": otlp_status,
         "postgres": pg_status,
         "state_dir_removed": not sdir.exists(),
         "evidence_dir_preserved": ev_dir.exists(),
@@ -950,6 +1137,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch.add_argument("--run-id", help="Unique run identifier for concurrent isolation")
     p_launch.add_argument("--evidence-dir", help="Directory for durable proof artifacts (preserved by cleanup)")
     p_launch.add_argument("--rebuild", action="store_true", help="Force './gradlew :boot:bootJar' before launching")
+    p_launch.add_argument(
+        "--with-otlp",
+        action="store_true",
+        help="Start lightweight local OTLP/HTTP receiver stub and enable BOT_OTLP_* export",
+    )
     p_launch.add_argument("--timeout", type=int, default=60, help="Readiness timeout in seconds (default: 60)")
     p_launch.set_defaults(func=cmd_launch)
 
@@ -1007,6 +1199,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("--endpoint", required=True, help="e.g. health, info, metrics, metrics/converter.message.convert")
     p_act.add_argument("--save-evidence")
     p_act.set_defaults(func=cmd_actuator)
+
+    p_otlp = sub.add_parser("otlp-summary", help="Inspect received OTLP/HTTP signals and OpenObserve headers (--with-otlp)")
+    p_otlp.add_argument("--run-id")
+    p_otlp.add_argument(
+        "--wait-seconds",
+        type=float,
+        default=8.0,
+        help="Max seconds to wait for all 3 signals (logs, metrics, traces) to arrive (default: 8.0)",
+    )
+    p_otlp.add_argument("--save-evidence")
+    p_otlp.set_defaults(func=cmd_otlp_summary)
 
     p_rst = sub.add_parser("reset", help="Truncate DB tables and reset simulated Discord channel history to baseline")
     p_rst.add_argument("--run-id")

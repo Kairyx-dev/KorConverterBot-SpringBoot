@@ -8,10 +8,16 @@ import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
-/// [OpenTelemetryAppenderInstaller]가 반환하는 [org.springframework.beans.factory.InitializingBean]의
-/// OpenTelemetry Logback Appender 설치 위임 행위를 검증하는 순수 단위 테스트.
+/// [OpenTelemetryAppenderInstaller]의 OpenTelemetry Logback Appender 설치 위임과
+/// `@ConditionalOnBean(OpenTelemetry.class)` 조건부 빈 등록을 검증하는 테스트.
 class OpenTelemetryAppenderInstallerTest {
+
+    private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(OpenTelemetryAppenderInstaller.class));
 
     @Test
     @DisplayName("초기화 빈 실행 시 전달된 OpenTelemetry 인스턴스를 OpenTelemetryAppender에 설치한다")
@@ -38,5 +44,36 @@ class OpenTelemetryAppenderInstallerTest {
 
         // when / then
         assertThatCode(initializingBean::afterPropertiesSet).doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("OpenTelemetry 빈이 존재하면 openTelemetryAppenderInstaller 빈이 등록된다")
+    void registersInstallerBeanWhenOpenTelemetryBeanExists() {
+        contextRunner.withBean(OpenTelemetry.class, OpenTelemetry::noop).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).hasBean("openTelemetryAppenderInstaller");
+        });
+    }
+
+    @Test
+    @DisplayName("OpenTelemetry 빈이 없으면 openTelemetryAppenderInstaller 빈을 생략하고 컨텍스트가 정상 기동한다")
+    void skipsInstallerBeanWhenOpenTelemetryBeanAbsent() {
+        contextRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).doesNotHaveBean("openTelemetryAppenderInstaller");
+        });
+    }
+
+    @Test
+    @DisplayName("management.opentelemetry.enabled=false로 SDK가 비활성화되어도 기동이 실패하지 않는다")
+    void startsCleanlyWhenOpenTelemetrySdkDisabled() {
+        contextRunner
+                .withConfiguration(AutoConfigurations.of(OpenTelemetrySdkAutoConfiguration.class))
+                .withPropertyValues("management.opentelemetry.enabled=false")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(OpenTelemetry.class);
+                    assertThat(context).hasBean("openTelemetryAppenderInstaller");
+                });
     }
 }
