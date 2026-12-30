@@ -41,6 +41,8 @@ management:
     metrics:
       export:
         enabled: ${bot.otlp.enabled:false}
+        headers:
+          Authorization: ${bot.otlp.auth-header:}
   tracing:
     sampling:
       probability: ${bot.tracing.sampling-probability:1.0}

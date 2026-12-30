@@ -1,19 +1,21 @@
 package org.specter.converter.boot;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.micrometer.core.instrument.Clock;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.sdk.logs.export.LogRecordExporter;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.specter.converter.configuration.DatasourcePropertyGuardAutoConfiguration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.logging.DeferredLogs;
 import org.springframework.boot.micrometer.metrics.autoconfigure.export.otlp.OtlpMetricsExportAutoConfiguration;
+import org.springframework.boot.micrometer.metrics.autoconfigure.export.otlp.OtlpMetricsProperties;
 import org.springframework.boot.micrometer.tracing.opentelemetry.autoconfigure.otlp.OtlpTracingAutoConfiguration;
 import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetryEnvironmentVariableEnvironmentPostProcessor;
 import org.springframework.boot.opentelemetry.autoconfigure.OpenTelemetrySdkAutoConfiguration;
@@ -35,10 +37,24 @@ class EmbeddedConfigBridgeTest {
                     OtlpTracingAutoConfiguration.class,
                     OtlpLoggingAutoConfiguration.class));
 
+    private final ApplicationContextRunner datasourceContextRunner = contextRunner
+            .withPropertyValues("spring.datasource.hikari.initialization-fail-timeout=-1")
+            .withConfiguration(AutoConfigurations.of(
+                    DatasourcePropertyGuardAutoConfiguration.class,
+                    loadClass("org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration")));
+
+    private static Class<?> loadClass(String name) {
+        try {
+            return Class.forName(name);
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Test
     @DisplayName("bot.datasource.* 프로퍼티가 spring.datasource.*로 브리지된다")
     void bridgesBotDatasourcePropertiesToSpringDatasource() {
-        contextRunner
+        datasourceContextRunner
                 .withPropertyValues(
                         "bot.datasource.url=jdbc:postgresql://localhost:5432/korbot",
                         "bot.datasource.username=korbot_user",
@@ -54,21 +70,56 @@ class EmbeddedConfigBridgeTest {
     }
 
     @Test
-    @DisplayName("bot.datasource.* 미설정 시 기본값 폴백 없이 fail-fast한다")
+    @DisplayName("spring.datasource.* 직접 오버라이드(escape hatch)가 bot.datasource.* 없이도 정상 동작한다")
+    void allowsDirectSpringDatasourceEscapeHatch() {
+        datasourceContextRunner
+                .withPropertyValues(
+                        "spring.datasource.url=jdbc:postgresql://localhost:5432/direct",
+                        "spring.datasource.username=direct_user",
+                        "spring.datasource.password=direct_secret")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var env = context.getEnvironment();
+                    assertThat(env.getProperty("spring.datasource.url"))
+                            .isEqualTo("jdbc:postgresql://localhost:5432/direct");
+                    assertThat(env.getProperty("spring.datasource.username")).isEqualTo("direct_user");
+                    assertThat(env.getProperty("spring.datasource.password")).isEqualTo("direct_secret");
+                });
+    }
+
+    @Test
+    @DisplayName("bot.datasource.* 중 하나라도 누락되면 DataSource 연결 전 컨텍스트 기동 시점에 fail-fast한다")
     void failsFastWhenBotDatasourcePropertiesMissing() {
-        contextRunner.run(context -> {
-            assertThat(context).hasNotFailed();
-            var env = context.getEnvironment();
-            assertThatThrownBy(() -> env.getProperty("spring.datasource.url"))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("bot.datasource.url");
-            assertThatThrownBy(() -> env.getProperty("spring.datasource.username"))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("bot.datasource.username");
-            assertThatThrownBy(() -> env.getProperty("spring.datasource.password"))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("bot.datasource.password");
-        });
+        datasourceContextRunner
+                .withPropertyValues("bot.datasource.username=korbot_user", "bot.datasource.password=korbot_secret")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("bot.datasource.url");
+                });
+
+        datasourceContextRunner
+                .withPropertyValues(
+                        "bot.datasource.url=jdbc:postgresql://localhost:5432/korbot",
+                        "bot.datasource.password=korbot_secret")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("bot.datasource.username");
+                });
+
+        datasourceContextRunner
+                .withPropertyValues(
+                        "bot.datasource.url=jdbc:postgresql://localhost:5432/korbot",
+                        "bot.datasource.username=korbot_user")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("bot.datasource.password");
+                });
     }
 
     @Test
@@ -133,6 +184,8 @@ class EmbeddedConfigBridgeTest {
                             .isEqualTo("gzip");
                     assertThat(env.getProperty("management.opentelemetry.otlp.headers.Authorization"))
                             .isEqualTo("Basic dXNlcjpwYXNz");
+                    assertThat(env.getProperty("management.otlp.metrics.export.headers.Authorization"))
+                            .isEqualTo("Basic dXNlcjpwYXNz");
                     assertThat(env.getProperty("management.opentelemetry.tracing.export.otlp.headers.stream-name"))
                             .isEqualTo("kor-converter-bot");
                     assertThat(env.getProperty("management.opentelemetry.logging.export.otlp.headers.stream-name"))
@@ -147,6 +200,20 @@ class EmbeddedConfigBridgeTest {
                     assertThat(context).hasSingleBean(MeterRegistry.class);
                     assertThat(context).hasSingleBean(SpanExporter.class);
                     assertThat(context).hasSingleBean(LogRecordExporter.class);
+
+                    var metricsProperties = context.getBean(OtlpMetricsProperties.class);
+                    assertThat(metricsProperties.getHeaders())
+                            .containsEntry("Authorization", "Basic dXNlcjpwYXNz")
+                            .doesNotContainKey("stream-name");
+
+                    Class<?> otlpConfigType = Class.forName("io.micrometer.registry.otlp.OtlpConfig");
+                    Object otlpConfig = context.getBean(otlpConfigType);
+                    @SuppressWarnings("unchecked")
+                    var resolvedHeaders = (Map<String, String>)
+                            otlpConfigType.getMethod("headers").invoke(otlpConfig);
+                    assertThat(resolvedHeaders)
+                            .containsEntry("Authorization", "Basic dXNlcjpwYXNz")
+                            .doesNotContainKey("stream-name");
                 });
     }
 
