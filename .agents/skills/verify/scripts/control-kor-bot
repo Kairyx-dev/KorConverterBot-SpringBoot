@@ -360,6 +360,42 @@ def tail_file(path: Path, lines: int = 35) -> str:
     return "\n".join(content[-lines:])
 
 
+def start_http_helper(
+    run_id: str,
+    state: dict[str, Any],
+    *,
+    name: str,
+    state_key: str,
+    cmd: list[str],
+    ready_url: str,
+    timeout_s: float = 15.0,
+    poll_interval_s: float = 0.2,
+) -> int:
+    log_path = Path(state["logs"][state_key])
+    with log_path.open("wb") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    state["pids"][state_key] = proc.pid
+    save_state(run_id, state)
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not pid_alive(proc.pid):
+            raise RuntimeError(f"{name} exited early:\n{tail_file(log_path)}")
+        try:
+            code, _ = http_json("GET", ready_url, timeout=1.0)
+            if code == 200:
+                return proc.pid
+        except Exception:
+            pass
+        time.sleep(poll_interval_s)
+    raise RuntimeError(f"{name} failed to listen:\n{tail_file(log_path)}")
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     repo_root = find_repo_root()
     run_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -493,9 +529,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
     # 2. Start local Discord simulator
     sim_script = Path(__file__).resolve().parent / "discord_sim.py"
-    sim_log = open(state["logs"]["sim"], "wb")
-    sim_proc = subprocess.Popen(
-        [
+    start_http_helper(
+        run_id,
+        state,
+        name="discord_sim",
+        state_key="sim",
+        cmd=[
             sys.executable,
             str(sim_script),
             "--socks-port",
@@ -509,64 +548,29 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "--token",
             token,
         ],
-        stdout=sim_log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
+        ready_url=f"http://127.0.0.1:{control_port}/status",
+        timeout_s=15.0,
+        poll_interval_s=0.2,
     )
-    sim_log.close()
-    state["pids"]["sim"] = sim_proc.pid
-    save_state(run_id, state)
-
-    sim_deadline = time.monotonic() + 15.0
-    sim_ready = False
-    while time.monotonic() < sim_deadline:
-        if not pid_alive(sim_proc.pid):
-            raise RuntimeError(f"discord_sim exited early:\n{tail_file(Path(state['logs']['sim']))}")
-        try:
-            code, _ = http_json("GET", f"http://127.0.0.1:{control_port}/status", timeout=1.0)
-            if code == 200:
-                sim_ready = True
-                break
-        except Exception:
-            pass
-        time.sleep(0.2)
-    if not sim_ready:
-        raise RuntimeError(f"discord_sim failed to listen:\n{tail_file(Path(state['logs']['sim']))}")
 
     # 2b. Optionally start lightweight local OTLP/HTTP receiver stub
     if with_otlp and otlp_port is not None:
         otlp_script = Path(__file__).resolve().parent / "otlp_stub.py"
-        otlp_log = open(state["logs"]["otlp_stub"], "wb")
-        otlp_proc = subprocess.Popen(
-            [
+        start_http_helper(
+            run_id,
+            state,
+            name="otlp_stub",
+            state_key="otlp_stub",
+            cmd=[
                 sys.executable,
                 str(otlp_script),
                 "--port",
                 str(otlp_port),
             ],
-            stdout=otlp_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
+            ready_url=f"http://127.0.0.1:{otlp_port}/health",
+            timeout_s=10.0,
+            poll_interval_s=0.15,
         )
-        otlp_log.close()
-        state["pids"]["otlp_stub"] = otlp_proc.pid
-        save_state(run_id, state)
-
-        otlp_deadline = time.monotonic() + 10.0
-        otlp_ready = False
-        while time.monotonic() < otlp_deadline:
-            if not pid_alive(otlp_proc.pid):
-                raise RuntimeError(f"otlp_stub exited early:\n{tail_file(Path(state['logs']['otlp_stub']))}")
-            try:
-                code, _ = http_json("GET", f"http://127.0.0.1:{otlp_port}/health", timeout=1.0)
-                if code == 200:
-                    otlp_ready = True
-                    break
-            except Exception:
-                pass
-            time.sleep(0.15)
-        if not otlp_ready:
-            raise RuntimeError(f"otlp_stub failed to listen:\n{tail_file(Path(state['logs']['otlp_stub']))}")
 
     # 3. Start real Spring Boot bootJar using embedded application.yml and logback-spring.xml
     bot_env = {

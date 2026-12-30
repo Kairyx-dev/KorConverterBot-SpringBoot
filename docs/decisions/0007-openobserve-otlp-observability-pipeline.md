@@ -41,7 +41,12 @@ Accepted
   - `management.opentelemetry.map-environment-variables: false`: 셸/CI 잔존 `OTEL_*` 환경변수 매핑 차단.
   - `management.opentelemetry.otlp.endpoint: ${bot.otlp.endpoint:}`: 조직 경로 포함 전체 베이스 URL 전달.
   - `management.opentelemetry.otlp.compression: gzip`: 3시그널 공통 `gzip` 압축.
-  - `management.opentelemetry.otlp.headers.Authorization: ${bot.otlp.auth-header:}`: 스킴 중립 인증 헤더(예: `Basic <base64>`).
+  - `management.opentelemetry.otlp.headers.Authorization: ${bot.otlp.auth-header:}`: Traces·Logs용 스킴 중립 인증 헤더(예: `Basic <base64>`).
+  - `management.otlp.metrics.export.headers.Authorization: ${bot.otlp.auth-header:}`: Micrometer OTLP Metrics용 인증 헤더.
+    `management.otlp.metrics.export.headers`가 비어 있으면 Micrometer `OtlpMetricsPropertiesConfigAdapter` / `OtlpConfig.headers()`가
+    `System.getenv`로 셸/CI 잔존 `OTEL_EXPORTER_OTLP_*_HEADERS`를 직접 읽어 들일 수 있으므로,
+    `management.opentelemetry.map-environment-variables: false`와 함께 명시 브리지해 3시그널 인증 헤더를 통일하고
+    `OTEL_*` 헤더 환경변수 유입을 차단한다.
   - `management.opentelemetry.tracing.export.otlp.headers.stream-name: ${bot.otlp.stream-name:kor-converter-bot}`
   - `management.opentelemetry.logging.export.otlp.headers.stream-name: ${bot.otlp.stream-name:kor-converter-bot}`
     (OpenObserve 메트릭 스트림 규약을 해치지 않도록 Metrics 요청에는 `stream-name` 헤더를 첨부하지 않는다).
@@ -88,7 +93,7 @@ Accepted
 ## Consequences
 - Pro: 단일 엔드포인트·인증 헤더·스트림명 옵션만으로 메트릭·로그·트레이스 3시그널이 OpenObserve에 `gzip` Protobuf로 일괄 적재된다.
 - Pro: 3단계 계약으로 미연동 환경의 잡음 제거, 설정 누락 조기 탐지, 수집기 장애 시 봇 서비스 무중단을 동시에 달성한다.
-- Pro: `management.opentelemetry.map-environment-variables: false`로 셸/CI 잔존 `OTEL_*` 환경변수에 의한 무음 덮어쓰기를 구조적으로 차단한다.
+- Pro: `management.opentelemetry.map-environment-variables: false`와 `management.otlp.metrics.export.headers.Authorization` 명시 브리지로 셸/CI 잔존 `OTEL_*` 환경변수(Micrometer `OtlpConfig.headers()`의 `System.getenv` 폴백 포함)에 의한 무음 덮어쓰기를 구조적으로 차단한다.
 - Pro: `OpenTelemetryAppenderInstaller`의 `@ConditionalOnBean(OpenTelemetry.class)` 방어로 OTel SDK 비활성/제외 시에도 안전하게 기동한다.
 - Pro: 로컬 개발자가 운영과 동일한 OpenObserve OTLP/HTTP 파이프라인을 `docker-compose.monitoring.yml`로 즉시 검증할 수 있다.
 - Con: `OTEL_*` 표준 환경변수를 직접 주입하던 기존 스크립트나 도구는 더 이상 동작하지 않으며 `BOT_OTLP_*` 또는 Spring 표준 키를 사용해야 한다.

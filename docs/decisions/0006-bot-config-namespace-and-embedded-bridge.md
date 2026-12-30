@@ -35,8 +35,11 @@ OTLP 미연동 기본 환경에서도 메트릭 익스포터가 `localhost:4318`
 4. **레거시 환경변수(`DB_*`, `DISCORD_BOT_TOKEN`, `OTEL_*`) 하위 호환 별칭 유지**:
    과도기 이중 바인딩은 우선순위 충돌과 문서·운영 혼선을 영구히 남기므로 채택하지 않고 전면 폐기(Clean Break)를 선택했다.
 5. **`:boot` 내장 `application.yml` 플레이스홀더 브리지 + 내장 `logback-spring.xml` `<springProperty>` (채택)**:
-   추가 Java 매핑 코드 0줄로 Spring 표준 키와 Logback 속성을 연결하고, Spring Boot 표준 키는 고급 오버라이드(escape hatch)로
-   그대로 열어 둔다.
+   `Bot*Properties` 같은 별도 Java 프로퍼티 매핑 클래스 없이 내장 `application.yml` 단독으로 Spring 표준 키와 Logback 속성을
+   연결하고, Spring Boot 표준 키는 고급 오버라이드(escape hatch)로 그대로 열어 둔다.
+   단, Spring Boot `@ConfigurationProperties` `Binder`가 미치환 `${bot.datasource.*}`를 리터럴 문자열로 바인딩하는
+   특성을 보완하기 위해 `:configuration` 모듈에 `DatasourcePropertyGuardAutoConfiguration`(`BeanFactoryPostProcessor`)을
+   유일한 fail-fast 플레이스홀더 가드로 둔다.
 
 ## Decision
 
@@ -52,7 +55,7 @@ OTLP 미연동 기본 환경에서도 메트릭 익스포터가 `localhost:4318`
 | `bot.datasource.password` | `BOT_DATASOURCE_PASSWORD` | 없음(fail-fast) | `spring.datasource.password` 브리지 |
 | `bot.otlp.enabled` | `BOT_OTLP_ENABLED` | `false` | 3시그널 OTLP 익스포터 토글 + 내장 Logback `otel` 앱펜더 조건 연동 |
 | `bot.otlp.endpoint` | `BOT_OTLP_ENDPOINT` | 없음 | `management.opentelemetry.otlp.endpoint` 브리지(`enabled=true` 시 미설정이면 기동 fail-fast) |
-| `bot.otlp.auth-header` | `BOT_OTLP_AUTH_HEADER` | 없음 | `management.opentelemetry.otlp.headers.Authorization` 브리지 |
+| `bot.otlp.auth-header` | `BOT_OTLP_AUTH_HEADER` | 없음 | `management.opentelemetry.otlp.headers.Authorization` 및 `management.otlp.metrics.export.headers.Authorization` 브리지(Micrometer `OtlpMetricsPropertiesConfigAdapter`의 `OTEL_EXPORTER_OTLP_*_HEADERS` 폴백 차단 겸용) |
 | `bot.otlp.stream-name` | `BOT_OTLP_STREAM_NAME` | `kor-converter-bot` | Logs·Traces `headers.stream-name` 브리지(Metrics 미첨부) |
 | `bot.tracing.sampling-probability` | `BOT_TRACING_SAMPLING_PROBABILITY` | `1.0` | `management.tracing.sampling.probability` 브리지 |
 | `bot.logging.console.enabled` | `BOT_LOGGING_CONSOLE_ENABLED` | `true` | 내장 Logback `console` 앱펜더 on/off |
@@ -63,6 +66,11 @@ OTLP 미연동 기본 환경에서도 메트릭 익스포터가 `localhost:4318`
 | `bot.logging.file.max-history` | `BOT_LOGGING_FILE_MAX_HISTORY` | `30` | 아카이브 보관 일수(`>= 1`) |
 
 - `:adapter-bot`의 `BotProperties`는 `@NotNull`을 `@NotBlank`로 강화해 `null`·빈 문자열·공백 토큰을 기동 시점에 차단한다.
+- `:configuration`의 `DatasourcePropertyGuardAutoConfiguration`(`BeanFactoryPostProcessor`)은 `DataSource` 빈 초기화 이전에
+  `Environment#getProperty`로 `spring.datasource.{url,username,password}` 플레이스홀더 치환을 강제한다.
+  `application.yml`이 유일한 `bot.*` → `spring.*` 매핑 계층이며 `Bot*Properties` 같은 Java 매핑 클래스는 두지 않되,
+  `@ConfigurationProperties` `Binder`가 미치환 `${bot.datasource.*}`를 리터럴 문자열로 바인딩해 fail-fast를 우회하는
+  경로만 이 가드로 차단한다.
 - 세부 인프라 옵션(`server.port`, `management.server.port`, `spring.datasource.hikari.*`, `spring.flyway.*`,
   `logging.level.*`, `management.otlp.metrics.export.step`, `management.opentelemetry.resource-attributes.*`,
   `management.opentelemetry.enabled` 등)은 `bot.*`로 복제하지 않고 Spring Boot 표준 키 직접 오버라이드(escape hatch)로 유지한다.
@@ -95,7 +103,7 @@ OTLP 미연동 기본 환경에서도 메트릭 익스포터가 `localhost:4318`
 
 ## Consequences
 - Pro: 외부 설정 파일·호스트 볼륨·Jib JVM 플래그 없이 컨테이너 이미지와 필수 `BOT_*` 환경변수만으로 무상태 기동이 가능하다.
-- Pro: 추가 Java 매핑 클래스나 `spring.factories` 없이 Spring 표준 플레이스홀더와 Logback 네이티브 기능만으로 전 계층을 일관되게 브리지한다.
+- Pro: `Bot*Properties` 같은 Java 매핑 클래스나 `spring.factories` 없이 내장 `application.yml`과 Logback `<springProperty>`만으로 전 계층을 일관되게 브리지한다(`:configuration`의 `DatasourcePropertyGuardAutoConfiguration`은 `bot.datasource.*` 미치환 리터럴 바인딩을 막는 최소 fail-fast 가드 역할만 수행).
 - Pro: 필수 시크릿(`BOT_TOKEN`, `BOT_DATASOURCE_*`) 누락 및 공백 토큰이 기동 시점에 즉시 차단되고, 기본 기동 시 OTLP `localhost:4318` 오류 로그가 사라진다.
 - Pro: Spring Boot 표준 키가 그대로 escape hatch로 동작해 고급 인프라 튜닝 요구를 `bot.*` 비대화 없이 수용한다.
 - Con: 레거시 환경변수(`DB_*`, `DISCORD_BOT_TOKEN`, `OTEL_*`)와 호환되지 않으므로 운영 배포 전환 시 `.env` 변수명 일괄 교체가 필요하다.
