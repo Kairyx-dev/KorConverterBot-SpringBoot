@@ -1,2 +1,3 @@
 org.specter.converter.configuration.ConverterBeanAutoConfiguration
+org.specter.converter.configuration.DatasourcePropertyGuardAutoConfiguration
 org.specter.converter.configuration.logging.OpenTelemetryAppenderInstaller

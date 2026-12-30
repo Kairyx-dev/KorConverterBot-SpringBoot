@@ -36,7 +36,7 @@ EXPECTED_FLYWAY_VERSION = "005"
 OTLP_DEFAULT_AUTH_HEADER = "Basic dmVyaWZ5OnZlcmlmeQ=="
 OTLP_DEFAULT_STREAM_NAME = "kor-converter-bot"
 OTLP_ERROR_RE = re.compile(
-    r"(?:4318|(?:ERROR|WARN|Exception|Failed|Connection refused).*(?:otlp|opentelemetry)|(?:otlp|opentelemetry).*(?:ERROR|WARN|Exception|Failed|Connection refused))",
+    r"(?::4318\b|(?:ERROR|WARN|Exception|Failed|Connection refused).*(?:otlp|opentelemetry)|(?:otlp|opentelemetry).*(?:ERROR|WARN|Exception|Failed|Connection refused))",
     re.IGNORECASE,
 )
 
@@ -994,19 +994,25 @@ def evaluate_otlp_summary(
         gzip_error_count = int(entry.get("gzip_error_count", 0))
 
         expect_stream = sig in ("logs", "traces")
-        stream_ok = (expected_stream_name in stream_vals) if expect_stream else (len(stream_vals) == 0)
+        stream_ok = (stream_vals == [expected_stream_name]) if expect_stream else (len(stream_vals) == 0)
 
         sig_checks = {
             "received": count >= 1,
-            "authorization_ok": expected_auth_header in auth_vals,
+            "authorization_ok": auth_vals == [expected_auth_header],
             "stream_name_ok": stream_ok,
-            "gzip_ok": "gzip" in encoding_vals and gzip_valid_count >= 1 and gzip_error_count == 0,
-            "protobuf_ok": any(ct.startswith("application/x-protobuf") for ct in ctype_vals),
+            "gzip_ok": encoding_vals == ["gzip"] and gzip_valid_count == count and gzip_error_count == 0,
+            "protobuf_ok": bool(ctype_vals) and all(ct.startswith("application/x-protobuf") for ct in ctype_vals),
         }
         sig_ok = all(sig_checks.values())
         checks[sig] = {"ok": sig_ok, "checks": sig_checks}
         if not sig_ok:
             all_ok = False
+
+    other_requests = summary.get("other_requests", [])
+    no_other_requests = len(other_requests) == 0
+    checks["other_requests"] = {"ok": no_other_requests, "count": len(other_requests)}
+    if not no_other_requests:
+        all_ok = False
 
     return all_ok, checks
 
