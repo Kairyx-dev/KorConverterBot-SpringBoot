@@ -18,7 +18,6 @@ mapstruct = "1.7.0"
 dev8tion-jda = "6.8.0"
 org-postgresql = "42.7.15"
 assertJ = "3.27.7"
-ch-qos-logback = "1.6.10"
 jspecify = "1.0.1"
 com-uber-nullaway = "0.14.4"
 com-google-errorprone-core = "2.54.0"
@@ -67,9 +66,6 @@ junit-jupiter-engine = { group = "org.junit.jupiter", name = "junit-jupiter-engi
 junit-jupiter-params = { group = "org.junit.jupiter", name = "junit-jupiter-params" }
 
 org-jspecify = { group = "org.jspecify", name = "jspecify", version.ref = "jspecify" }
-
-ch-qos-logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "ch-qos-logback" }
-ch-qos-logback-core = { group = "ch.qos.logback", name = "logback-core", version.ref = "ch-qos-logback" }
 
 # jOOQ
 jooq-core = { group = "org.jooq", name = "jooq", version.ref = "jooq" }
