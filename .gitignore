@@ -6,7 +6,11 @@ build/
 !**/src/main/**/build/
 !**/src/test/**/build/
 **/log
-/runtime/cfg/.env
+**/.env
+/config/application.yml
+/config/application-*.yml
+/config/application*.yaml
+/config/application*.properties
 .serena
 
 ### STS ###
